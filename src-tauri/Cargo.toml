@@ -1,6 +1,6 @@
 [package]
 name = "ipchm"
-version = "0.1.0"
+version = "1.0.0"
 description = "IPCHM — менеджер профилей сетевых адаптеров Windows"
 authors = ["IPCHM"]
 edition = "2024"
