@@ -1,0 +1,11 @@
+[workspace]
+members = ["src-tauri"]
+resolver = "3"
+
+# Профиль релизной сборки должен находиться в корне workspace.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

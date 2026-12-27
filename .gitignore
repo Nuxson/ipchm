@@ -1,0 +1,19 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Tauri
+/src-tauri/gen/schemas/
+/src-tauri/gen/android/
+/src-tauri/gen/apple/
+
+# Сборка фронтенда и установщики
+/dist/
+/src-tauri/target/
+
+# IDE / ОС
+.idea/
+.DS_Store
+Thumbs.db
+*.log
