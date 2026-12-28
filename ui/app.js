@@ -16,6 +16,24 @@
   const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
   const listen = (event, handler) => tauri.event.listen(event, handler);
 
+  function isBackendNotReadyError(error) {
+    return /state not managed|not managed/i.test(normalizeError(error));
+  }
+
+  async function invokeWhenReady(cmd, args) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      try {
+        return await invoke(cmd, args);
+      } catch (error) {
+        lastError = error;
+        if (!isBackendNotReadyError(error)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    throw lastError;
+  }
+
   // ---------------------------------------------------------------------------
   // Иконки (контурные, в стиле Fluent / Windows 11)
   // ---------------------------------------------------------------------------
@@ -2035,7 +2053,7 @@
 
   async function syncFromBackend() {
     const [snapshotResult, adaptersResult] = await Promise.allSettled([
-      invoke("get_state"),
+      invokeWhenReady("get_state"),
       invoke("get_adapters"),
     ]);
 
@@ -2099,7 +2117,7 @@
     refreshUI();
 
     const [snapshotResult, adaptersResult] = await Promise.allSettled([
-      invoke("get_state"),
+      invokeWhenReady("get_state"),
       invoke("get_adapters"),
     ]);
 
