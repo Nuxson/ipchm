@@ -13,7 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use models::{
-    AdapterInfo, AppSnapshot, ApplyResult, Profile, ProfileInput, StoreFile, DEFAULT_HOTKEY,
+    AdapterInfo, AppSnapshot, ApplyProgress, ApplyResult, Profile, ProfileInput, StoreFile,
+    DEFAULT_HOTKEY,
 };
 
 pub struct AppState {
@@ -149,6 +150,24 @@ fn delete_profile(state: State<'_, AppState>, id: String) -> Result<(), String> 
     Ok(())
 }
 
+fn emit_apply_progress(
+    app: &AppHandle,
+    profile_id: &str,
+    profile_name: &str,
+    stage: &str,
+    message: &str,
+) {
+    let _ = app.emit(
+        "apply-progress",
+        ApplyProgress {
+            profile_id: profile_id.to_string(),
+            profile_name: profile_name.to_string(),
+            stage: stage.to_string(),
+            message: message.to_string(),
+        },
+    );
+}
+
 #[tauri::command]
 async fn apply_profile(
     app: AppHandle,
@@ -168,19 +187,41 @@ async fn apply_profile(
             .ok_or_else(|| "Профиль не найден. Возможно, он уже был удалён.".to_string())?
     };
 
+    let profile_id = profile.id.clone();
+    let profile_name = profile.name.clone();
     let elevated = elevation::is_elevated();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+
+    let progress_app = app.clone();
+    let progress_id = profile_id.clone();
+    let progress_name = profile_name.clone();
+    let progress = move |stage: &str, message: &str| {
+        emit_apply_progress(&progress_app, &progress_id, &progress_name, stage, message);
+    };
+
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         if elevated {
-            network::apply_profile(&profile)
+            network::apply_profile_with_progress(&profile, &progress)
         } else {
-            elevation::apply_with_elevation(&profile)
+            elevation::apply_with_elevation(&profile, &progress)
         }
     })
-    .await
-    .map_err(|e| format!("Внутренняя ошибка применения профиля: {e}"))??;
+    .await;
 
-    let _ = app.emit("profile-applied", &result);
-    Ok(result)
+    match outcome {
+        Ok(Ok(result)) => {
+            let _ = app.emit("profile-applied", &result);
+            Ok(result)
+        }
+        Ok(Err(error)) => {
+            emit_apply_progress(&app, &profile_id, &profile_name, "error", &error);
+            Err(error)
+        }
+        Err(error) => {
+            let message = format!("Внутренняя ошибка применения профиля: {error}");
+            emit_apply_progress(&app, &profile_id, &profile_name, "error", &message);
+            Err(message)
+        }
+    }
 }
 
 #[tauri::command]
@@ -364,6 +405,7 @@ pub fn run_elevated_if_requested() -> Option<i32> {
         (Some(request), Some(response)) => Some(elevation::run_helper(
             Path::new(request),
             Path::new(response),
+            args.get(4).map(Path::new),
         )),
         _ => Some(2),
     }

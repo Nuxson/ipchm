@@ -2,6 +2,9 @@
   "use strict";
 
   const DEFAULT_HOTKEY = "Ctrl+Alt+Space";
+  const UPDATE_LOG_KEY = "ipchm.updateLog.v1";
+  const LAST_VERSION_KEY = "ipchm.lastVersion";
+  const UPDATE_LOG_LIMIT = 80;
 
   const tauri = window.__TAURI__;
   if (!tauri || !tauri.core || !tauri.event) {
@@ -75,6 +78,333 @@
     } catch {
       return String(error);
     }
+  }
+
+  function formatLogTime(ms) {
+    if (!ms) return "—";
+    try {
+      return new Date(ms).toLocaleString("ru-RU", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    } catch {
+      return "—";
+    }
+  }
+
+  function loadUpdateLog() {
+    try {
+      const raw = localStorage.getItem(UPDATE_LOG_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        state.updateLog = parsed
+          .filter((entry) => entry && typeof entry.text === "string")
+          .map((entry) => ({
+            at: Number(entry.at) || Date.now(),
+            level: String(entry.level || "info"),
+            text: entry.text,
+          }))
+          .slice(-UPDATE_LOG_LIMIT);
+      }
+    } catch {
+      state.updateLog = [];
+    }
+  }
+
+  function saveUpdateLog() {
+    try {
+      localStorage.setItem(UPDATE_LOG_KEY, JSON.stringify(state.updateLog.slice(-UPDATE_LOG_LIMIT)));
+    } catch {
+      // Журнал не критичен для работы приложения.
+    }
+  }
+
+  function updateLogHtml() {
+    const entries = Array.isArray(state.updateLog) ? state.updateLog : [];
+    if (!entries.length) {
+      return '<div class="update-log-empty">Событий обновления пока нет.</div>';
+    }
+    return entries
+      .map(
+        (entry) =>
+          `<div class="update-log-item ${esc(entry.level || "info")}"><span class="update-log-time">${esc(formatLogTime(entry.at))}</span><span class="update-log-text">${esc(entry.text)}</span></div>`
+      )
+      .join("");
+  }
+
+  function updateUpdateLogDom() {
+    const log = document.getElementById("update-log");
+    const clear = document.querySelector('[data-action="clear-update-log"]');
+    if (clear) clear.disabled = !(Array.isArray(state.updateLog) && state.updateLog.length);
+    if (!log) return;
+    log.innerHTML = updateLogHtml();
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function appendUpdateLog(level, text) {
+    const message = String(text || "").trim();
+    if (!message) return;
+    const entries = Array.isArray(state.updateLog) ? state.updateLog : [];
+    entries.push({ at: Date.now(), level, text: message });
+    state.updateLog = entries.slice(-UPDATE_LOG_LIMIT);
+    saveUpdateLog();
+    updateUpdateLogDom();
+  }
+
+  function recordVersionChange() {
+    try {
+      const previous = localStorage.getItem(LAST_VERSION_KEY);
+      if (!previous) {
+        appendUpdateLog("info", `Журнал обновлений запущен: текущая версия ${state.version}.`);
+      } else if (previous !== state.version) {
+        appendUpdateLog("success", `Приложение обновлено: версия ${previous} → ${state.version}.`);
+      }
+      if (previous !== state.version) {
+        localStorage.setItem(LAST_VERSION_KEY, state.version);
+      }
+    } catch {
+      // Хранилище WebView может быть недоступно — не мешаем запуску.
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Этапы применения профиля
+  // ---------------------------------------------------------------------------
+
+  const APPLY_STAGE_LABELS = {
+    preparing: "Проверка профиля",
+    uac: "Права администратора",
+    applying: "Применение параметров",
+    verifying: "Проверка параметров и подключения",
+    rollback: "Откат изменений",
+    done: "Готово",
+  };
+
+  let applyProgressClearTimer = null;
+
+  function clearApplyProgressTimer() {
+    if (applyProgressClearTimer) {
+      clearTimeout(applyProgressClearTimer);
+      applyProgressClearTimer = null;
+    }
+  }
+
+  function resetApplyProgress(profileId, profileName, external = false) {
+    clearApplyProgressTimer();
+    state.applyProgress = {
+      profileId: profileId || "",
+      profileName: profileName || "",
+      stage: "preparing",
+      message: "Подготовка к применению профиля…",
+      status: "running",
+      steps: [],
+      external: Boolean(external),
+    };
+  }
+
+  function scheduleApplyProgressClear() {
+    clearApplyProgressTimer();
+    applyProgressClearTimer = setTimeout(() => {
+      applyProgressClearTimer = null;
+      if (state.applyProgress && state.applyProgress.status === "done") {
+        state.applyProgress = null;
+        updateApplyProgressDom();
+      }
+    }, 5000);
+  }
+
+  function recordApplyProgress(payload) {
+    const data = payload || {};
+    const profileId =
+      data.profileId || (state.applyProgress && state.applyProgress.profileId) || state.applyingId || "";
+    const profileName =
+      data.profileName || (state.applyProgress && state.applyProgress.profileName) || "";
+    const stage = data.stage || "applying";
+    const message = String(data.message || "").trim();
+    let progress = state.applyProgress;
+
+    if (progress && progress.profileId !== profileId) {
+      progress = null;
+    }
+
+    if (!progress) {
+      const external = !state.applying;
+      clearApplyProgressTimer();
+      progress = {
+        profileId,
+        profileName,
+        stage,
+        message: message || "Применение профиля…",
+        status: "running",
+        steps: [],
+        external,
+      };
+      state.applyProgress = progress;
+    } else if (progress.status !== "running") {
+      if (stage === "done" || stage === "error") {
+        if (message) progress.message = message;
+        if (profileName) progress.profileName = profileName;
+        return progress;
+      }
+      clearApplyProgressTimer();
+      progress = {
+        profileId,
+        profileName: profileName || progress.profileName,
+        stage,
+        message: message || "Применение профиля…",
+        status: "running",
+        steps: [],
+        external: !state.applying,
+      };
+      state.applyProgress = progress;
+    }
+
+    if (profileName) progress.profileName = profileName;
+    if (message) progress.message = message;
+    progress.stage = stage;
+
+    if (stage === "done") {
+      progress.status = "done";
+      progress.steps.forEach((step) => {
+        if (step.status === "running" || step.status === "warn") step.status = "done";
+      });
+      if (!message) progress.message = "Профиль применён и проверен";
+    } else if (stage === "error") {
+      progress.status = "error";
+      progress.steps.forEach((step) => {
+        if (step.status === "running" || step.status === "warn") step.status = "error";
+      });
+      if (!message) progress.message = "Не удалось применить профиль";
+    } else {
+      progress.status = "running";
+      const last = progress.steps[progress.steps.length - 1];
+      if (last && last.stage === stage) {
+        last.message = message || last.message;
+        last.count = (last.count || 1) + 1;
+      } else {
+        progress.steps.forEach((step) => {
+          if (step.status === "running") {
+            step.status = stage === "rollback" ? "error" : "done";
+          }
+        });
+        progress.steps.push({
+          stage,
+          label: APPLY_STAGE_LABELS[stage] || "Применение профиля",
+          message: message || "",
+          status: stage === "rollback" ? "warn" : "running",
+          count: 1,
+        });
+      }
+    }
+
+    return progress;
+  }
+
+  function finishApplyProgress(profileId, profileName, ok, message) {
+    const stage = ok ? "done" : "error";
+    let progress = state.applyProgress;
+    const matches = progress && progress.profileId === profileId;
+    if (!matches) {
+      resetApplyProgress(profileId, profileName, false);
+      progress = state.applyProgress;
+    }
+    if (progress.status === "running") {
+      recordApplyProgress({ profileId, profileName, stage, message });
+    } else if (message && (ok ? progress.status === "done" : progress.status === "error")) {
+      progress.message = message;
+    }
+    if (ok) scheduleApplyProgressClear();
+  }
+
+  function applyProgressIcon(status) {
+    if (status === "done") return icon("checkCircle");
+    if (status === "error" || status === "warn") return icon("circleAlert");
+    return '<span class="spinner"></span>';
+  }
+
+  function applyProgressHtml() {
+    const progress = state.applyProgress;
+    if (!progress) return "";
+    const running = progress.status === "running";
+    const cls = progress.status === "error" ? "error" : progress.status === "done" ? "done" : "running";
+    const title = progress.profileName
+      ? `Применение профиля «${esc(progress.profileName)}»`
+      : "Применение профиля";
+    const closeButton = running
+      ? ""
+      : `<button class="icon-btn apply-progress-close" type="button" data-action="dismiss-apply-progress" title="Скрыть" aria-label="Скрыть">${icon("x")}</button>`;
+    const stepsHtml = progress.steps.length
+      ? `<ol class="apply-steps">${progress.steps
+          .map((step) => {
+            const stepIcon =
+              step.status === "done"
+                ? icon("check")
+                : step.status === "running"
+                  ? '<span class="spinner"></span>'
+                  : icon("circleAlert");
+            const count = step.count > 1 ? `<span class="apply-step-count">×${step.count}</span>` : "";
+            const detail = step.message ? ` title="${esc(step.message)}"` : "";
+            return `<li class="apply-step ${esc(step.status)}"${detail}>
+              <span class="apply-step-icon">${stepIcon}</span>
+              <span class="apply-step-label">${esc(step.label)}${count}</span>
+            </li>`;
+          })
+          .join("")}</ol>`
+      : "";
+    return `<div class="apply-progress ${cls}" id="apply-progress" role="status" aria-live="polite">
+      <div class="apply-progress-head">
+        <span class="apply-progress-icon">${applyProgressIcon(progress.status)}</span>
+        <div class="apply-progress-main">
+          <div class="apply-progress-title">${title}</div>
+          <div class="apply-progress-message">${esc(progress.message || "…")}</div>
+        </div>
+        ${closeButton}
+      </div>
+      ${stepsHtml}
+    </div>`;
+  }
+
+  function updateApplyProgressDom() {
+    const panel = document.getElementById("apply-progress");
+    const html = applyProgressHtml();
+    if (panel && panel.parentElement) {
+      if (html) panel.outerHTML = html;
+      else panel.remove();
+      updateEditorMeta();
+      return;
+    }
+    if (!html) return;
+    if (state.view === "profiles" && state.draft && !state.loading && !state.fatalError) {
+      refreshUI();
+    }
+  }
+
+  function onApplyProgress(progress) {
+    const item = recordApplyProgress(progress || {});
+    if (!item) return;
+    if (item.external) {
+      if (item.status === "running") {
+        state.applying = true;
+        state.applyingId = item.profileId || state.applyingId;
+        // Для внешнего применения (из Spotlight) показываем панель и блокируем редактор.
+        if (state.view === "profiles" && state.draft && !document.getElementById("apply-progress")) {
+          refreshUI();
+        } else {
+          updateApplyProgressDom();
+        }
+        return;
+      }
+      state.applying = false;
+      state.applyingId = null;
+      if (item.status === "done") scheduleApplyProgressClear();
+      refreshUI();
+      return;
+    }
+    if (item.status === "done") scheduleApplyProgressClear();
+    updateApplyProgressDom();
   }
 
   function hotkeyParts(accel) {
@@ -182,12 +512,16 @@
     hotkeySaving: false,
     hotkeyError: "",
 
+    applyProgress: null,
+
     updateChecking: false,
     updateInstalling: false,
     updateInfo: null,
     updateStatus: "",
     updateStatusKind: "",
     updateProgress: { stage: "", downloaded: 0, total: null },
+    updateLog: [],
+    updateLogStages: {},
 
     dialog: null,
   };
@@ -692,6 +1026,8 @@
             <div id="editor-badge" class="${editorBadgeClass()}">${editorBadgeInner()}</div>
           </div>
 
+          ${applyProgressHtml()}
+
           <div class="form-section">
             <div class="field">
               <label class="field-label" for="f-name">Название профиля<span class="required">*</span></label>
@@ -1179,6 +1515,14 @@
                 </div>
                 <div class="update-actions">${updateButtons}</div>
               </div>
+              <div class="update-log-head">
+                <div>
+                  <div class="row-title">Журнал обновлений</div>
+                  <div class="row-desc">Проверки, загрузка, установка и результат после перезапуска. Журнал сохраняется на этом компьютере.</div>
+                </div>
+                <button class="btn btn-subtle update-log-clear" type="button" data-action="clear-update-log" ${Array.isArray(state.updateLog) && state.updateLog.length ? "" : "disabled"}>Очистить</button>
+              </div>
+              <div class="update-log" id="update-log" aria-live="polite">${updateLogHtml()}</div>
             </div>
           </div>
 
@@ -1252,6 +1596,16 @@
   function closeDialog() {
     state.dialog = null;
     renderModal();
+  }
+
+  function cancelDialog() {
+    const dialog = state.dialog;
+    if (!dialog) return;
+    closeDialog();
+    if (dialog.type === "update") {
+      appendUpdateLog("info", "Обновление отложено пользователем.");
+    }
+    if (typeof dialog.onCancel === "function") dialog.onCancel();
   }
 
   function confirmDialog() {
@@ -1463,7 +1817,8 @@
       state.recentApply = null;
       return true;
     }
-    return state.applyingId === profileId;
+    const external = Boolean(state.applyProgress && state.applyProgress.external);
+    return !external && state.applyingId === profileId;
   }
 
   async function applyCurrentDraft() {
@@ -1475,9 +1830,11 @@
     }
 
     const profileId = state.draft.id;
+    const profileName = state.draft.name;
     state.applying = true;
     state.applyingId = profileId;
     state.errors = {};
+    resetApplyProgress(profileId, profileName, false);
     refreshUI();
 
     try {
@@ -1489,13 +1846,21 @@
       }, 4000);
       state.applying = false;
       state.applyingId = null;
+      finishApplyProgress(
+        result.profileId || profileId,
+        result.profileName || profileName,
+        true,
+        result.message || "Профиль применён"
+      );
       showToast(result.message || "Профиль применён", "success");
       refreshUI();
     } catch (error) {
+      const message = normalizeError(error);
       state.applying = false;
       state.applyingId = null;
+      finishApplyProgress(profileId, profileName, false, message);
       refreshUI();
-      showToast(normalizeError(error), "error");
+      showToast(message, "error");
     }
   }
 
@@ -1505,6 +1870,7 @@
 
   function promptUpdateInstall(info) {
     const notes = info.notes ? `\n\n${String(info.notes).trim()}` : "";
+    appendUpdateLog("available", `Предложено установить обновление ${info.version}.`);
     openDialog({
       type: "update",
       title: `Доступно обновление ${info.version}`,
@@ -1518,6 +1884,7 @@
   async function checkForUpdates({ silent = false, autoPrompt = false } = {}) {
     if (state.updateChecking || state.updateInstalling) return null;
     state.updateChecking = true;
+    appendUpdateLog("info", silent ? "Автоматическая проверка обновлений…" : "Проверка обновлений…");
     if (!silent) {
       state.updateStatus = "";
       state.updateStatusKind = "";
@@ -1531,12 +1898,17 @@
         state.updateInfo = info;
         state.updateStatus = `Доступно обновление ${info.version}.`;
         state.updateStatusKind = "available";
+        appendUpdateLog(
+          "available",
+          `Найдено обновление ${info.version}: текущая версия ${info.currentVersion || state.version}.`
+        );
         if (state.view === "settings") refreshUI();
         if ((autoPrompt || !silent) && !state.dialog) promptUpdateInstall(info);
       } else {
         state.updateInfo = null;
         state.updateStatus = "Установлена последняя версия.";
         state.updateStatusKind = "ok";
+        appendUpdateLog("success", `Установлена последняя версия (${state.version}).`);
         if (state.view === "settings") refreshUI();
         if (!silent) showToast("Установлена последняя версия IPCHM", "success");
       }
@@ -1544,6 +1916,7 @@
     } catch (error) {
       state.updateChecking = false;
       const message = normalizeError(error);
+      appendUpdateLog("error", message);
       if (silent) {
         console.warn("Не удалось проверить обновления:", message);
         if (state.view === "settings") refreshUI();
@@ -1567,8 +1940,13 @@
     const version = state.updateInfo ? state.updateInfo.version : "";
     state.updateInstalling = true;
     state.updateProgress = { stage: "downloading", downloaded: 0, total: null };
+    state.updateLogStages = {};
     state.updateStatus = "";
     state.updateStatusKind = "";
+    appendUpdateLog(
+      "info",
+      `Подтверждена установка обновления ${version || "новой версии"}. Запрос загрузки с GitHub…`
+    );
     if (state.view === "settings") refreshUI();
     else showToast(`Началась установка обновления ${version}…`, "info");
 
@@ -1578,12 +1956,17 @@
       state.updateInfo = null;
       state.updateStatus = "Обновление установлено. Перезапустите приложение.";
       state.updateStatusKind = "ok";
+      appendUpdateLog(
+        "success",
+        `Обновление ${version || ""} установлено. Приложение готово к перезапуску.`.replace(/\s+/g, " ")
+      );
       if (state.view === "settings") refreshUI();
     } catch (error) {
       state.updateInstalling = false;
       const message = normalizeError(error);
       state.updateStatus = message;
       state.updateStatusKind = "error";
+      appendUpdateLog("error", `Ошибка обновления${version ? ` ${version}` : ""}: ${message}`);
       if (state.view === "settings") refreshUI();
       showToast(message, "error");
     }
@@ -1591,12 +1974,34 @@
 
   function onUpdateProgress(progress) {
     const payload = progress || {};
+    const stage = payload.stage || "downloading";
+    const downloaded = Number(payload.downloaded) || 0;
+    const total = payload.total == null ? null : Number(payload.total);
     state.updateInstalling = true;
-    state.updateProgress = {
-      stage: payload.stage || "downloading",
-      downloaded: Number(payload.downloaded) || 0,
-      total: payload.total == null ? null : Number(payload.total),
-    };
+    state.updateProgress = { stage, downloaded, total };
+
+    const stages = state.updateLogStages || (state.updateLogStages = {});
+    if (stage === "downloading") {
+      if (!stages.downloadStarted) {
+        stages.downloadStarted = true;
+        appendUpdateLog("info", "Начата загрузка файла обновления с GitHub…");
+      }
+      if (total && total > 0 && !stages.downloadSize) {
+        stages.downloadSize = true;
+        appendUpdateLog("info", `Размер файла обновления: ${formatBytes(total)}.`);
+      }
+    } else if (stage === "installing" && !stages.installing) {
+      stages.installing = true;
+      appendUpdateLog(
+        "info",
+        `Загрузка завершена (${formatBytes(downloaded)}). Проверка подписи и подготовка установки…`
+      );
+      appendUpdateLog(
+        "info",
+        "Запуск установщика обновления. Приложение закроется и перезапустится автоматически."
+      );
+    }
+
     updateUpdateProgressDom();
   }
 
@@ -1649,7 +2054,24 @@
   }
 
   async function onProfileApplied(result) {
-    const own = consumeOwnApply(result.profileId);
+    const profileId = result.profileId || "";
+    const own = consumeOwnApply(profileId);
+    const progress = state.applyProgress;
+    if (progress && progress.profileId === profileId && progress.status !== "error") {
+      if (progress.status === "running") {
+        recordApplyProgress({
+          profileId,
+          profileName: result.profileName || progress.profileName,
+          stage: "done",
+          message: result.message || "Профиль применён",
+        });
+      }
+      scheduleApplyProgressClear();
+    }
+    if (progress && progress.external && progress.profileId === profileId) {
+      state.applying = false;
+      state.applyingId = null;
+    }
     try {
       await syncFromBackend();
     } catch (error) {
@@ -1697,6 +2119,7 @@
     state.adaptersLoading = false;
     state.adaptersRefreshing = false;
     state.loading = false;
+    if (!state.fatalError) recordVersionChange();
     refreshUI();
 
     if (state.hotkeyWarning) {
@@ -1887,6 +2310,20 @@
         if (state.updateInfo) promptUpdateInstall(state.updateInfo);
         else checkForUpdates({ silent: false });
         break;
+      case "clear-update-log":
+        state.updateLog = [];
+        state.updateLogStages = {};
+        saveUpdateLog();
+        updateUpdateLogDom();
+        refreshUI();
+        break;
+      case "dismiss-apply-progress":
+        if (state.applyProgress && state.applyProgress.status !== "running") {
+          clearApplyProgressTimer();
+          state.applyProgress = null;
+          refreshUI();
+        }
+        break;
       case "hide-to-tray":
         invoke("hide_to_tray").catch((error) => showToast(normalizeError(error), "error"));
         break;
@@ -1948,7 +2385,7 @@
       return;
     }
     if (target.closest("[data-dialog-cancel]") || target.dataset.modalBackdrop === "true") {
-      closeDialog();
+      cancelDialog();
     }
   }
 
@@ -1960,7 +2397,7 @@
 
     if (event.key === "Escape" && state.dialog) {
       event.preventDefault();
-      closeDialog();
+      cancelDialog();
       return;
     }
 
@@ -2056,6 +2493,7 @@
   }
 
   async function init() {
+    state.updateLog = loadUpdateLog();
     bindStaticEvents();
     renderChrome();
     renderView();
@@ -2063,6 +2501,7 @@
     try {
       await Promise.all([
         listen("profile-applied", (event) => onProfileApplied(event.payload || {})),
+        listen("apply-progress", (event) => onApplyProgress(event.payload || {})),
         listen("main-shown", () => onMainShown()),
         listen("update-progress", (event) => onUpdateProgress(event.payload || {})),
       ]);

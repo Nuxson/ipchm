@@ -441,10 +441,24 @@ fn is_adapter_connected(adapter: &AdapterInfo) -> bool {
 
 /// Дожидается, пока Windows применит настройки, и убеждается, что параметры
 /// адаптера совпадают с профилем, а подключение активно.
-fn verify_applied(profile: &Profile, adapter_id: &str) -> Result<AdapterInfo, String> {
+fn verify_applied(
+    profile: &Profile,
+    adapter_id: &str,
+    progress: &dyn Fn(&str, &str),
+) -> Result<AdapterInfo, String> {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut attempt = 0u32;
 
     loop {
+        attempt += 1;
+        if attempt == 1 {
+            progress("verifying", "Проверка применённых параметров и подключения…");
+        } else {
+            progress(
+                "verifying",
+                &format!("Ожидание применения настроек Windows… проверка {attempt}"),
+            );
+        }
         let issue = match list_adapters() {
             Ok(adapters) => {
                 if let Some(adapter) = adapters
@@ -499,11 +513,25 @@ fn rollback_message(prefix: &str, rollback_ok: bool) -> String {
     }
 }
 
-fn apply_to_adapter(profile: &Profile, adapter: &AdapterInfo) -> Result<ApplyResult, String> {
+fn apply_to_adapter(
+    profile: &Profile,
+    adapter: &AdapterInfo,
+    progress: &dyn Fn(&str, &str),
+) -> Result<ApplyResult, String> {
     let commands = build_apply_commands(&adapter.name, profile);
+    let total = commands.len();
     let mut failed: Option<String> = None;
 
-    for command in &commands {
+    for (index, command) in commands.iter().enumerate() {
+        progress(
+            "applying",
+            &format!(
+                "Применение параметров адаптера «{}»: шаг {} из {}…",
+                adapter.name,
+                index + 1,
+                total
+            ),
+        );
         if let Err(detail) = run_netsh(command) {
             failed = Some(detail);
             break;
@@ -512,6 +540,10 @@ fn apply_to_adapter(profile: &Profile, adapter: &AdapterInfo) -> Result<ApplyRes
 
     if let Some(detail) = failed {
         // Откатываем изменения, чтобы не оставить адаптер в половинчатом состоянии.
+        progress(
+            "rollback",
+            &format!("Ошибка netsh, откат параметров адаптера «{}»…", adapter.name),
+        );
         let rollback_ok = rollback_adapter(adapter);
         let prefix = format!(
             "Не удалось применить настройки к адаптеру «{}»: {}",
@@ -522,7 +554,14 @@ fn apply_to_adapter(profile: &Profile, adapter: &AdapterInfo) -> Result<ApplyRes
 
     // Подтверждаем, что Windows действительно применила параметры профиля,
     // и проверяем подключение адаптера. При неудаче возвращаем снимок настроек.
-    if let Err(detail) = verify_applied(profile, &adapter.id) {
+    if let Err(detail) = verify_applied(profile, &adapter.id, progress) {
+        progress(
+            "rollback",
+            &format!(
+                "Проверка не пройдена, откат параметров адаптера «{}»…",
+                adapter.name
+            ),
+        );
         let rollback_ok = rollback_adapter(adapter);
         let prefix = format!(
             "Профиль «{}» не подтверждён на адаптере «{}»: {}",
@@ -531,20 +570,27 @@ fn apply_to_adapter(profile: &Profile, adapter: &AdapterInfo) -> Result<ApplyRes
         return Err(rollback_message(&prefix, rollback_ok));
     }
 
+    let message = format!(
+        "Профиль «{}» применён к адаптеру «{}» и проверен",
+        profile.name, adapter.name
+    );
+    progress("done", &message);
+
     Ok(ApplyResult {
         ok: true,
         profile_id: profile.id.clone(),
         profile_name: profile.name.clone(),
         adapter_name: adapter.name.clone(),
-        message: format!(
-            "Профиль «{}» применён к адаптеру «{}» и проверен",
-            profile.name, adapter.name
-        ),
+        message,
     })
 }
 
 /// Применяет профиль от имени текущего процесса. Требует прав администратора.
-pub fn apply_profile(profile: &Profile) -> Result<ApplyResult, String> {
+/// Сообщает о стадиях процесса через `progress(stage, message)`.
+pub fn apply_profile_with_progress(
+    profile: &Profile,
+    progress: &dyn Fn(&str, &str),
+) -> Result<ApplyResult, String> {
     validate_profile(profile)?;
 
     if profile.adapter_id.trim().is_empty() {
@@ -554,6 +600,7 @@ pub fn apply_profile(profile: &Profile) -> Result<ApplyResult, String> {
         );
     }
 
+    progress("preparing", "Проверка профиля и чтение параметров адаптера…");
     let adapters = list_adapters()
         .map_err(|e| format!("Не удалось получить список сетевых адаптеров: {e}"))?;
 
@@ -571,5 +618,5 @@ pub fn apply_profile(profile: &Profile) -> Result<ApplyResult, String> {
             )
         })?;
 
-    apply_to_adapter(profile, adapter)
+    apply_to_adapter(profile, adapter, progress)
 }

@@ -709,6 +709,183 @@
   box-shadow: none;
 }
 
+/* ---------- Прогресс применения профиля ---------- */
+
+.apply-progress {
+  margin: 0 0 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--accent-soft-strong);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  animation: applyProgressIn 0.18s ease;
+}
+
+.apply-progress.done {
+  border-color: var(--success-stroke);
+  background: var(--success-soft);
+}
+
+.apply-progress.error {
+  border-color: var(--danger-stroke);
+  background: var(--danger-soft);
+}
+
+.apply-progress-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.apply-progress-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+  color: var(--accent);
+}
+
+.apply-progress-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.apply-progress-icon .spinner {
+  width: 15px;
+  height: 15px;
+}
+
+.apply-progress.done .apply-progress-icon {
+  color: var(--success);
+}
+
+.apply-progress.error .apply-progress-icon {
+  color: var(--danger);
+}
+
+.apply-progress-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.apply-progress-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.apply-progress-message {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.apply-progress.done .apply-progress-message {
+  color: var(--success);
+}
+
+.apply-progress.error .apply-progress-message {
+  color: var(--danger);
+}
+
+.apply-progress-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin: -3px -3px 0 0;
+}
+
+.apply-progress-close svg {
+  width: 14px;
+  height: 14px;
+}
+
+.apply-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.apply-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px 3px 6px;
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.apply-step.running {
+  border-color: var(--accent-soft-strong);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.apply-step.done {
+  color: var(--success);
+  border-color: var(--success-stroke);
+}
+
+.apply-step.error {
+  color: var(--danger);
+  border-color: var(--danger-stroke);
+}
+
+.apply-step.warn {
+  color: var(--warning);
+  border-color: var(--warning-stroke);
+}
+
+.apply-step-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.apply-step-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.apply-step-icon .spinner {
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+}
+
+.apply-step-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.apply-step-count {
+  margin-left: 3px;
+  opacity: 0.75;
+  font-weight: 500;
+}
+
+@keyframes applyProgressIn {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
 .form-section {
   padding: 15px 0 16px;
   border-top: 1px solid var(--divider);
@@ -1601,6 +1778,85 @@
   border-radius: inherit;
   background: var(--accent);
   transition: width 0.18s var(--ease-out);
+}
+
+.update-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--divider);
+}
+
+.update-log-clear {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.update-log {
+  margin-top: 10px;
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+
+.update-log-empty {
+  padding: 12px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.update-log-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--divider);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.update-log-item:last-child {
+  border-bottom: none;
+}
+
+.update-log-time {
+  flex: none;
+  width: 120px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.update-log-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.update-log-item.success .update-log-text {
+  color: var(--success);
+}
+
+.update-log-item.error .update-log-text {
+  color: var(--danger);
+}
+
+.update-log-item.available .update-log-text {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.update-log-item.warn .update-log-text {
+  color: var(--warning);
 }
 
 .row-value {

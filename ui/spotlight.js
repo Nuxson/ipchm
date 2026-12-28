@@ -35,6 +35,58 @@
     }
   }
 
+  const APPLY_STAGE_LABELS = {
+    preparing: "Проверка профиля",
+    uac: "Права администратора",
+    applying: "Применение параметров",
+    verifying: "Проверка подключения",
+    rollback: "Откат изменений",
+    done: "Готово",
+  };
+
+  function recordApplyStage(payload) {
+    const stage = payload.stage || "applying";
+    const message = String(payload.message || "").trim();
+    if (stage === "done" || stage === "error") {
+      S.applySteps.forEach((step) => {
+        if (step.status === "running" || step.status === "warn") {
+          step.status = stage === "done" ? "done" : "error";
+        }
+      });
+      if (stage === "done" && S.applySteps.length) {
+        const last = S.applySteps[S.applySteps.length - 1];
+        if (last.stage !== "done") {
+          S.applySteps.push({
+            stage: "done",
+            label: APPLY_STAGE_LABELS.done,
+            status: "done",
+            count: 1,
+            message,
+          });
+        }
+      }
+      return;
+    }
+    const last = S.applySteps[S.applySteps.length - 1];
+    if (last && last.stage === stage) {
+      last.count = (last.count || 1) + 1;
+      last.message = message || last.message;
+    } else {
+      S.applySteps.forEach((step) => {
+        if (step.status === "running") {
+          step.status = stage === "rollback" ? "error" : "done";
+        }
+      });
+      S.applySteps.push({
+        stage,
+        label: APPLY_STAGE_LABELS[stage] || "Применение профиля",
+        status: stage === "rollback" ? "warn" : "running",
+        count: 1,
+        message,
+      });
+    }
+  }
+
   function hotkeyParts(accel) {
     return String(accel || "")
       .split("+")
@@ -122,6 +174,7 @@
     filtered: [],
     applying: false,
     applyingId: null,
+    applySteps: [],
     status: null,
     openToken: 0,
     hideTimer: null,
@@ -208,7 +261,16 @@
     }
     if (S.status.kind === "info") {
       statusEl.className = "spot-status show info";
-      statusEl.innerHTML = `<span class="spinner"></span><span class="spot-status-text">${esc(S.status.text)}</span>`;
+      const stepsHtml = S.applySteps.length
+        ? `<span class="spot-status-steps">${S.applySteps
+            .map((step) => {
+              const count = step.count > 1 ? ` ×${step.count}` : "";
+              const detail = step.message ? ` title="${esc(step.message)}"` : "";
+              return `<span class="spot-status-step ${esc(step.status)}"${detail}>${esc(step.label)}${count}</span>`;
+            })
+            .join("")}</span>`
+        : "";
+      statusEl.innerHTML = `<span class="spinner"></span><span class="spot-status-body"><span class="spot-status-text">${esc(S.status.text)}</span>${stepsHtml}</span>`;
     } else if (S.status.kind === "success") {
       statusEl.className = "spot-status show success";
       statusEl.innerHTML = `${icon("checkCircle")}<span class="spot-status-text">${esc(S.status.text)}</span>`;
@@ -282,6 +344,7 @@
 
     S.applying = false;
     S.applyingId = null;
+    S.applySteps = [];
     S.status = null;
     S.query = "";
     S.selected = 0;
@@ -315,8 +378,23 @@
     S.openToken += 1;
     S.applying = false;
     S.applyingId = null;
+    S.applySteps = [];
     if (input) input.blur();
     invoke("hide_spotlight").catch(() => {});
+  }
+
+  function onApplyProgress(progress) {
+    if (!S.applying) return;
+    const payload = progress || {};
+    if (payload.profileId && S.applyingId && payload.profileId !== S.applyingId) return;
+    recordApplyStage(payload);
+    if (payload.message) {
+      S.status = {
+        kind: payload.stage === "error" ? "error" : "info",
+        text: payload.message,
+      };
+    }
+    renderStatus();
   }
 
   async function applyProfile(profile) {
@@ -324,6 +402,7 @@
     clearTimeout(S.hideTimer);
     S.applying = true;
     S.applyingId = profile.id;
+    S.applySteps = [];
     S.status = {
       kind: "info",
       text: `Применяем профиль «${profile.name}»… Если появится запрос UAC, подтвердите его.`,
@@ -335,6 +414,7 @@
       const result = await invoke("apply_profile", { id: profile.id });
       S.applying = false;
       S.applyingId = null;
+      S.applySteps = [];
       input.disabled = false;
       S.status = { kind: "success", text: result.message || `Профиль «${profile.name}» применён` };
       renderResults();
@@ -345,6 +425,7 @@
     } catch (error) {
       S.applying = false;
       S.applyingId = null;
+      S.applySteps = [];
       input.disabled = false;
       S.status = { kind: "error", text: normalizeError(error) };
       renderResults();
@@ -442,11 +523,14 @@
   async function init() {
     renderHotkey();
     try {
-      await listen("spotlight-opened", () => {
-        openOverlay();
-      });
+      await Promise.all([
+        listen("spotlight-opened", () => {
+          openOverlay();
+        }),
+        listen("apply-progress", (event) => onApplyProgress(event.payload || {})),
+      ]);
     } catch (error) {
-      console.error("Не удалось подписаться на событие spotlight-opened:", error);
+      console.error("Не удалось подписаться на события Spotlight:", error);
     }
 
     // Предзагрузка, чтобы список был готов к первому вызову.
