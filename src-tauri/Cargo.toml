@@ -1,6 +1,6 @@
 [package]
 name = "ipchm"
-version = "1.1.0"
+version = "1.2.0"
 description = "IPCHM — менеджер профилей сетевых адаптеров Windows"
 authors = ["IPCHM"]
 edition = "2024"
@@ -21,6 +21,7 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

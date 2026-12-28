@@ -2,6 +2,7 @@ mod elevation;
 mod models;
 mod network;
 mod store;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -258,6 +259,16 @@ fn set_hotkey(
 }
 
 #[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<models::UpdateInfo>, String> {
+    update::check(&app).await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    update::install(&app).await
+}
+
+#[tauri::command]
 fn hide_to_tray(app: AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
@@ -373,6 +384,7 @@ pub fn run() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_state,
             get_adapters,
@@ -380,6 +392,8 @@ pub fn run() {
             delete_profile,
             apply_profile,
             set_hotkey,
+            check_update,
+            install_update,
             hide_to_tray,
             toggle_maximize,
             is_main_maximized,

@@ -50,6 +50,7 @@
     arrowUp: '<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>',
     arrowDown: '<path d="M12 5v14"/><path d="m6 13 6 6 6-6"/>',
     save: '<path d="M5 3h11l3 3v15H5V3Z"/><path d="M8 3v6h8V3"/><rect x="8" y="13" width="8" height="5" rx="1"/>',
+    download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
   };
 
   function icon(name, cls = "") {
@@ -180,6 +181,13 @@
     recordingHotkey: false,
     hotkeySaving: false,
     hotkeyError: "",
+
+    updateChecking: false,
+    updateInstalling: false,
+    updateInfo: null,
+    updateStatus: "",
+    updateStatusKind: "",
+    updateProgress: { stage: "", downloaded: 0, total: null },
 
     dialog: null,
   };
@@ -1035,10 +1043,72 @@
       <div class="settings-hint">Сочетание должно содержать модификатор (Ctrl, Alt или Shift). Если комбинация уже занята другой программой, выберите другую.</div>`;
   }
 
+  function formatBytes(bytes) {
+    const value = Number(bytes) || 0;
+    if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} МБ`;
+    if (value >= 1024) return `${Math.round(value / 1024)} КБ`;
+    return `${value} Б`;
+  }
+
+  function updateStatusText() {
+    if (state.updateInstalling) {
+      const progress = state.updateProgress || {};
+      if (progress.stage === "installing") {
+        return "Установка обновления и перезапуск приложения…";
+      }
+      const downloaded = Number(progress.downloaded) || 0;
+      const total = progress.total == null ? null : Number(progress.total);
+      if (total && total > 0) {
+        const percent = Math.min(100, Math.round((downloaded / total) * 100));
+        return `Загрузка обновления… ${percent}% (${formatBytes(downloaded)} из ${formatBytes(total)})`;
+      }
+      return downloaded > 0
+        ? `Загрузка обновления… ${formatBytes(downloaded)}`
+        : "Загрузка обновления…";
+    }
+    if (state.updateChecking) return "Проверка обновлений…";
+    if (state.updateStatus) return state.updateStatus;
+    if (state.updateInfo) return `Доступно обновление ${state.updateInfo.version}.`;
+    return "Проверка выполняется автоматически при запуске приложения.";
+  }
+
+  function updateProgressPercent() {
+    const progress = state.updateProgress || {};
+    const total = progress.total == null ? null : Number(progress.total);
+    if (!total || total <= 0) return 0;
+    return Math.max(0, Math.min(100, Math.round(((Number(progress.downloaded) || 0) / total) * 100)));
+  }
+
+  function updateUpdateProgressDom() {
+    const text = document.getElementById("update-status-text");
+    if (text) {
+      text.textContent = updateStatusText();
+      text.className = `row-desc update-status ${state.updateStatusKind || ""}`;
+    }
+    const progress = document.getElementById("update-progress");
+    if (progress) progress.hidden = !state.updateInstalling;
+    const bar = document.getElementById("update-progress-bar");
+    if (bar) {
+      bar.style.width = `${state.updateInstalling ? updateProgressPercent() : 0}%`;
+    }
+  }
+
   function settingsViewHtml() {
     const warning = state.hotkeyWarning
       ? `<div class="info-banner warning">${icon("circleAlert")}<span>${esc(state.hotkeyWarning)}</span></div>`
       : "";
+    const updateNotes =
+      state.updateInfo && state.updateInfo.notes && !state.updateInstalling
+        ? `<div class="update-notes">${esc(state.updateInfo.notes.trim())}</div>`
+        : "";
+    const updateButtons = [
+      state.updateInfo && !state.updateInstalling
+        ? `<button class="btn btn-accent" type="button" data-action="install-update">${icon("download")}<span>Обновить до ${esc(state.updateInfo.version)}</span></button>`
+        : "",
+      `<button class="btn btn-subtle" type="button" data-action="check-updates" ${state.updateChecking || state.updateInstalling ? "disabled" : ""}>
+        ${state.updateChecking ? '<span class="spinner"></span><span>Проверка…</span>' : `${icon("refresh")}<span>Проверить обновления</span>`}
+      </button>`,
+    ].join("");
 
     return `
       <section class="view scroll-view settings-view">
@@ -1091,6 +1161,29 @@
 
           <div class="settings-card">
             <div class="settings-card-head">
+              <div class="settings-icon">${icon("download")}</div>
+              <div class="settings-titles">
+                <div class="settings-title">Обновления</div>
+                <div class="settings-desc">IPCHM проверяет новые версии в GitHub Releases и может установить их автоматически с перезапуском приложения.</div>
+              </div>
+            </div>
+            <div class="settings-body">
+              <div class="settings-row update-row">
+                <div class="update-info">
+                  <div class="row-title">Версия ${esc(state.version)}</div>
+                  <div class="row-desc update-status ${esc(state.updateStatusKind || "")}" id="update-status-text">${esc(updateStatusText())}</div>
+                  <div class="update-progress" id="update-progress" ${state.updateInstalling ? "" : "hidden"}>
+                    <div class="update-progress-bar" id="update-progress-bar" style="width:${state.updateInstalling ? updateProgressPercent() : 0}%"></div>
+                  </div>
+                  ${updateNotes}
+                </div>
+                <div class="update-actions">${updateButtons}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="settings-card-head">
               <div class="settings-icon">${icon("shield")}</div>
               <div class="settings-titles">
                 <div class="settings-title">Права и хранение данных</div>
@@ -1133,12 +1226,13 @@
     }
 
     const isDelete = dialog.type === "delete";
+    const isUpdate = dialog.type === "update";
     root.innerHTML = `
       <div class="modal-backdrop" data-modal-backdrop="true">
         <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-text">
-          <div class="dialog-icon">${icon(isDelete ? "trash" : "circleAlert")}</div>
+          <div class="dialog-icon ${isUpdate ? "accent" : ""}">${icon(isDelete ? "trash" : isUpdate ? "download" : "circleAlert")}</div>
           <h3 id="dialog-title">${esc(dialog.title)}</h3>
-          <p id="dialog-text">${esc(dialog.text)}</p>
+          <p class="dialog-text" id="dialog-text">${esc(dialog.text)}</p>
           <div class="dialog-actions">
             <button class="btn btn-subtle" type="button" data-dialog-cancel="true">${esc(dialog.cancelLabel || "Отмена")}</button>
             <button class="btn ${isDelete || dialog.confirmDanger ? "btn-danger-solid" : "btn-accent"}" type="button" data-dialog-confirm="true">${esc(dialog.confirmLabel || "Продолжить")}</button>
@@ -1168,10 +1262,8 @@
       deleteProfile(dialog.id, dialog.name);
       return;
     }
-    if (dialog.type === "discard") {
-      closeDialog();
-      if (typeof dialog.onConfirm === "function") dialog.onConfirm();
-    }
+    closeDialog();
+    if (typeof dialog.onConfirm === "function") dialog.onConfirm();
   }
 
   let toastCounter = 0;
@@ -1405,6 +1497,107 @@
       refreshUI();
       showToast(normalizeError(error), "error");
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Обновления приложения
+  // ---------------------------------------------------------------------------
+
+  function promptUpdateInstall(info) {
+    const notes = info.notes ? `\n\n${String(info.notes).trim()}` : "";
+    openDialog({
+      type: "update",
+      title: `Доступно обновление ${info.version}`,
+      text: `Текущая версия: ${info.currentVersion}. Обновление будет скачано с GitHub, установлено автоматически, после чего приложение перезапустится.${notes}`,
+      confirmLabel: "Обновить",
+      cancelLabel: "Позже",
+      onConfirm: () => startUpdateInstall(),
+    });
+  }
+
+  async function checkForUpdates({ silent = false, autoPrompt = false } = {}) {
+    if (state.updateChecking || state.updateInstalling) return null;
+    state.updateChecking = true;
+    if (!silent) {
+      state.updateStatus = "";
+      state.updateStatusKind = "";
+      if (state.view === "settings") refreshUI();
+    }
+
+    try {
+      const info = await invoke("check_update");
+      state.updateChecking = false;
+      if (info) {
+        state.updateInfo = info;
+        state.updateStatus = `Доступно обновление ${info.version}.`;
+        state.updateStatusKind = "available";
+        if (state.view === "settings") refreshUI();
+        if ((autoPrompt || !silent) && !state.dialog) promptUpdateInstall(info);
+      } else {
+        state.updateInfo = null;
+        state.updateStatus = "Установлена последняя версия.";
+        state.updateStatusKind = "ok";
+        if (state.view === "settings") refreshUI();
+        if (!silent) showToast("Установлена последняя версия IPCHM", "success");
+      }
+      return info;
+    } catch (error) {
+      state.updateChecking = false;
+      const message = normalizeError(error);
+      if (silent) {
+        console.warn("Не удалось проверить обновления:", message);
+        if (state.view === "settings") refreshUI();
+      } else {
+        state.updateStatus = message;
+        state.updateStatusKind = "error";
+        if (state.view === "settings") refreshUI();
+        showToast(message, "error");
+      }
+      return null;
+    }
+  }
+
+  async function startUpdateInstall() {
+    if (state.updateInstalling || state.updateChecking) return;
+    if (!state.updateInfo) {
+      const info = await checkForUpdates({ silent: true });
+      if (!info) return;
+    }
+
+    const version = state.updateInfo ? state.updateInfo.version : "";
+    state.updateInstalling = true;
+    state.updateProgress = { stage: "downloading", downloaded: 0, total: null };
+    state.updateStatus = "";
+    state.updateStatusKind = "";
+    if (state.view === "settings") refreshUI();
+    else showToast(`Началась установка обновления ${version}…`, "info");
+
+    try {
+      await invoke("install_update");
+      state.updateInstalling = false;
+      state.updateInfo = null;
+      state.updateStatus = "Обновление установлено. Перезапустите приложение.";
+      state.updateStatusKind = "ok";
+      if (state.view === "settings") refreshUI();
+    } catch (error) {
+      state.updateInstalling = false;
+      const message = normalizeError(error);
+      state.updateStatus = message;
+      state.updateStatusKind = "error";
+      if (state.view === "settings") refreshUI();
+      showToast(message, "error");
+    }
+  }
+
+  function onUpdateProgress(progress) {
+    const payload = progress || {};
+    state.updateInstalling = true;
+    state.updateProgress = {
+      stage: payload.stage || "downloading",
+      downloaded: Number(payload.downloaded) || 0,
+      total: payload.total == null ? null : Number(payload.total),
+    };
+    updateUpdateProgressDom();
   }
 
   // ---------------------------------------------------------------------------
@@ -1687,6 +1880,13 @@
       case "test-hotkey":
         openSpotlight();
         break;
+      case "check-updates":
+        checkForUpdates({ silent: false });
+        break;
+      case "install-update":
+        if (state.updateInfo) promptUpdateInstall(state.updateInfo);
+        else checkForUpdates({ silent: false });
+        break;
       case "hide-to-tray":
         invoke("hide_to_tray").catch((error) => showToast(normalizeError(error), "error"));
         break;
@@ -1864,6 +2064,7 @@
       await Promise.all([
         listen("profile-applied", (event) => onProfileApplied(event.payload || {})),
         listen("main-shown", () => onMainShown()),
+        listen("update-progress", (event) => onUpdateProgress(event.payload || {})),
       ]);
     } catch (error) {
       console.error("Не удалось подписаться на события:", error);
@@ -1871,6 +2072,11 @@
 
     await loadInitial();
     updateMaximizeIcon();
+
+    // Автопроверка обновлений при запуске: ошибки не мешают работе приложения.
+    setTimeout(() => {
+      checkForUpdates({ silent: true, autoPrompt: true });
+    }, 1200);
 
     // При возвращении фокуса в окно обновляем состояние адаптеров, не затрагивая черновик.
     document.addEventListener("visibilitychange", () => {

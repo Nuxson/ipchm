@@ -1537,6 +1537,72 @@
   line-height: 1.45;
 }
 
+.update-row {
+  align-items: flex-start;
+}
+
+.update-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.update-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  flex: none;
+  min-width: 190px;
+}
+
+.update-status.ok {
+  color: var(--success);
+}
+
+.update-status.available {
+  color: var(--accent);
+}
+
+.update-status.error {
+  color: var(--danger);
+}
+
+.update-notes {
+  margin-top: 8px;
+  padding: 9px 11px;
+  max-height: 140px;
+  overflow: auto;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.update-progress {
+  height: 6px;
+  margin-top: 9px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-inset);
+}
+
+.update-progress[hidden] {
+  display: none;
+}
+
+.update-progress-bar {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.18s var(--ease-out);
+}
+
 .row-value {
   display: inline-flex;
   align-items: center;
@@ -1692,6 +1758,11 @@
   color: var(--danger);
 }
 
+.dialog-icon.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .dialog-icon svg {
   width: 19px;
   height: 19px;
@@ -1709,6 +1780,13 @@
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.dialog p.dialog-text {
+  max-height: 46vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
 }
 
 .dialog-actions {
