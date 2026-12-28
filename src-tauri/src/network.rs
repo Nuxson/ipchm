@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::models::{AdapterInfo, ApplyResult, DnsMode, IpMode, Profile};
 use crate::store::validate_profile;
@@ -310,6 +310,195 @@ fn build_rollback_commands(adapter: &AdapterInfo) -> Vec<Vec<String>> {
     commands
 }
 
+fn mask_to_prefix(mask: &str) -> Option<u32> {
+    let mask = crate::store::parse_ipv4(mask)?;
+    let bits = u32::from(mask);
+    let inverted = !bits;
+    if (inverted & inverted.wrapping_add(1)) != 0 {
+        return None;
+    }
+    Some(bits.leading_ones())
+}
+
+fn parse_ipv4(value: &str) -> Option<Ipv4Addr> {
+    crate::store::parse_ipv4(value)
+}
+
+fn adapter_mismatches(profile: &Profile, adapter: &AdapterInfo) -> Vec<String> {
+    let mut issues = Vec::new();
+
+    match profile.ip_mode {
+        IpMode::Dhcp => {
+            if !adapter.dhcp {
+                issues.push("адаптер не переведён на получение IP по DHCP".to_string());
+            } else {
+                let has_usable_ipv4 = adapter.ipv4.iter().any(|value| {
+                    parse_ipv4(value).is_some_and(|ip| !ip.is_link_local())
+                });
+                if !has_usable_ipv4 {
+                    issues.push("по DHCP не получен IPv4-адрес".to_string());
+                }
+            }
+        }
+        IpMode::Static => {
+            if adapter.dhcp {
+                issues.push("адаптер продолжает использовать DHCP".to_string());
+            }
+
+            match parse_ipv4(&profile.ip_address) {
+                Some(expected_ip) => {
+                    match adapter
+                        .ipv4
+                        .iter()
+                        .position(|value| parse_ipv4(value) == Some(expected_ip))
+                    {
+                        Some(index) => {
+                            if let Some(expected_prefix) = mask_to_prefix(&profile.subnet_mask) {
+                                let actual_prefix = adapter.prefixes.get(index).copied();
+                                if actual_prefix != Some(expected_prefix) {
+                                    issues.push(format!(
+                                        "маска подсети не соответствует профилю (ожидается /{expected_prefix})"
+                                    ));
+                                }
+                            }
+                        }
+                        None => issues.push(format!(
+                            "IP-адрес {} не назначен адаптеру",
+                            profile.ip_address.trim()
+                        )),
+                    }
+                }
+                None => issues.push("в профиле указан некорректный IP-адрес".to_string()),
+            }
+
+            let expected_gateway = profile.gateway.trim();
+            if expected_gateway.is_empty() {
+                if !adapter.gateway.is_empty() {
+                    issues.push(format!(
+                        "основной шлюз не сброшен ({})",
+                        adapter.gateway.join(", ")
+                    ));
+                }
+            } else if let Some(expected_gw) = parse_ipv4(expected_gateway) {
+                if !adapter
+                    .gateway
+                    .iter()
+                    .any(|value| parse_ipv4(value) == Some(expected_gw))
+                {
+                    issues.push(format!("основной шлюз {expected_gateway} не назначен"));
+                }
+            }
+        }
+    }
+
+    match profile.dns_mode {
+        DnsMode::Auto => {
+            if adapter.dns_static {
+                issues.push("DNS не переведён в автоматический режим".to_string());
+            }
+        }
+        DnsMode::Manual => {
+            if !adapter.dns_static {
+                issues.push("DNS-серверы не заданы вручную".to_string());
+            }
+            let mut expected_dns: Vec<Ipv4Addr> = Vec::new();
+            for value in [&profile.dns_primary, &profile.dns_secondary] {
+                if let Some(dns) = parse_ipv4(value) {
+                    expected_dns.push(dns);
+                }
+            }
+            let actual_dns: Vec<Option<Ipv4Addr>> = adapter
+                .dns
+                .iter()
+                .map(|value| parse_ipv4(value))
+                .collect();
+            let expected_opt: Vec<Option<Ipv4Addr>> =
+                expected_dns.iter().copied().map(Some).collect();
+            if !expected_dns.is_empty() && actual_dns != expected_opt {
+                let actual = if adapter.dns.is_empty() {
+                    "не заданы".to_string()
+                } else {
+                    adapter.dns.join(", ")
+                };
+                let expected = expected_dns
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                issues.push(format!(
+                    "DNS-серверы не соответствуют профилю (ожидаются {expected}, сейчас {actual})"
+                ));
+            }
+        }
+    }
+
+    issues
+}
+
+fn is_adapter_connected(adapter: &AdapterInfo) -> bool {
+    adapter.status.eq_ignore_ascii_case("up")
+}
+
+/// Дожидается, пока Windows применит настройки, и убеждается, что параметры
+/// адаптера совпадают с профилем, а подключение активно.
+fn verify_applied(profile: &Profile, adapter_id: &str) -> Result<AdapterInfo, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    loop {
+        let issue = match list_adapters() {
+            Ok(adapters) => {
+                if let Some(adapter) = adapters
+                    .iter()
+                    .find(|item| item.id.eq_ignore_ascii_case(adapter_id))
+                {
+                    let issues = adapter_mismatches(profile, adapter);
+                    if !issues.is_empty() {
+                        issues.join("; ")
+                    } else if !is_adapter_connected(adapter) {
+                        let status = if adapter.status.trim().is_empty() {
+                            "неизвестно"
+                        } else {
+                            adapter.status.trim()
+                        };
+                        format!("адаптер не подключён (состояние: {status})")
+                    } else {
+                        return Ok(adapter.clone());
+                    }
+                } else {
+                    "сетевой адаптер не найден после применения настроек".to_string()
+                }
+            }
+            Err(error) => format!("не удалось проверить параметры адаптера: {error}"),
+        };
+
+        if Instant::now() >= deadline {
+            return Err(issue);
+        }
+        thread::sleep(Duration::from_millis(350));
+    }
+}
+
+fn rollback_adapter(adapter: &AdapterInfo) -> bool {
+    let rollback = build_rollback_commands(adapter);
+    let mut rollback_ok = true;
+    for command in &rollback {
+        if run_netsh(command).is_err() {
+            rollback_ok = false;
+        }
+    }
+    rollback_ok
+}
+
+fn rollback_message(prefix: &str, rollback_ok: bool) -> String {
+    if rollback_ok {
+        format!("{prefix}. Прежние параметры адаптера восстановлены.")
+    } else {
+        format!(
+            "{prefix}. Не удалось полностью восстановить прежние параметры — проверьте настройки адаптера вручную."
+        )
+    }
+}
+
 fn apply_to_adapter(profile: &Profile, adapter: &AdapterInfo) -> Result<ApplyResult, String> {
     let commands = build_apply_commands(&adapter.name, profile);
     let mut failed: Option<String> = None;
@@ -323,30 +512,24 @@ fn apply_to_adapter(profile: &Profile, adapter: &AdapterInfo) -> Result<ApplyRes
 
     if let Some(detail) = failed {
         // Откатываем изменения, чтобы не оставить адаптер в половинчатом состоянии.
-        let rollback = build_rollback_commands(adapter);
-        let mut rollback_ok = true;
-        for command in &rollback {
-            if run_netsh(command).is_err() {
-                rollback_ok = false;
-            }
-        }
-
-        let mut message = format!(
+        let rollback_ok = rollback_adapter(adapter);
+        let prefix = format!(
             "Не удалось применить настройки к адаптеру «{}»: {}",
             adapter.name, detail
         );
-        if rollback_ok {
-            message.push_str(". Прежние параметры адаптера восстановлены.");
-        } else {
-            message.push_str(
-                ". Не удалось полностью восстановить прежние параметры — проверьте настройки адаптера вручную.",
-            );
-        }
-        return Err(message);
+        return Err(rollback_message(&prefix, rollback_ok));
     }
 
-    // Даём Windows немного времени, чтобы применить изменения до обновления интерфейса.
-    thread::sleep(Duration::from_millis(250));
+    // Подтверждаем, что Windows действительно применила параметры профиля,
+    // и проверяем подключение адаптера. При неудаче возвращаем снимок настроек.
+    if let Err(detail) = verify_applied(profile, &adapter.id) {
+        let rollback_ok = rollback_adapter(adapter);
+        let prefix = format!(
+            "Профиль «{}» не подтверждён на адаптере «{}»: {}",
+            profile.name, adapter.name, detail
+        );
+        return Err(rollback_message(&prefix, rollback_ok));
+    }
 
     Ok(ApplyResult {
         ok: true,
@@ -354,7 +537,7 @@ fn apply_to_adapter(profile: &Profile, adapter: &AdapterInfo) -> Result<ApplyRes
         profile_name: profile.name.clone(),
         adapter_name: adapter.name.clone(),
         message: format!(
-            "Профиль «{}» применён к адаптеру «{}»",
+            "Профиль «{}» применён к адаптеру «{}» и проверен",
             profile.name, adapter.name
         ),
     })
