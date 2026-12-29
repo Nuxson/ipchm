@@ -792,6 +792,18 @@
   color: var(--danger);
 }
 
+.apply-progress-elapsed {
+  margin-top: 3px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.apply-progress-elapsed[hidden] {
+  display: none;
+}
+
 .apply-progress-close {
   flex: none;
   width: 26px;

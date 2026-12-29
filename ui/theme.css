@@ -448,4 +448,15 @@ svg {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+
+  /*
+   * Индикатор загрузки — функциональная анимация, а не декоративный эффект.
+   * Если в Windows отключены эффекты анимации, WebView2 выставляет
+   * prefers-reduced-motion: reduce, и без этого исключения спиннер замирает
+   * после первого кадра. Оставляем вращение, но делаем его медленнее.
+   */
+  .spinner {
+    animation-duration: 1.4s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

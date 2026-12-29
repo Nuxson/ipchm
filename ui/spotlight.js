@@ -175,11 +175,49 @@
     applying: false,
     applyingId: null,
     applySteps: [],
+    applyStage: "",
+    applyStartedAt: 0,
+    elapsedTimer: null,
     status: null,
     openToken: 0,
     hideTimer: null,
     blurTimer: null,
   };
+
+  function formatElapsed(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    if (total < 60) return `${total} с`;
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return rest ? `${minutes} мин ${rest} с` : `${minutes} мин`;
+  }
+
+  function spotlightElapsedText() {
+    if (!S.applying || !S.status || S.status.kind !== "info" || !S.applyStartedAt) return "";
+    const prefix =
+      S.applyStage === "uac" ? "Ожидание подтверждения UAC" : "Выполняется в фоне";
+    return `${prefix} · ${formatElapsed((Date.now() - S.applyStartedAt) / 1000)}`;
+  }
+
+  function updateSpotlightElapsed() {
+    if (!statusEl) return;
+    const el = statusEl.querySelector(".spot-status-elapsed");
+    if (!el) return;
+    const text = spotlightElapsedText();
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  }
+
+  function syncSpotlightElapsedTimer() {
+    const active = Boolean(S.applying && S.status && S.status.kind === "info");
+    if (active && !S.elapsedTimer) {
+      S.elapsedTimer = setInterval(updateSpotlightElapsed, 1000);
+    } else if (!active && S.elapsedTimer) {
+      clearInterval(S.elapsedTimer);
+      S.elapsedTimer = null;
+    }
+    updateSpotlightElapsed();
+  }
 
   function pluralProfiles(count) {
     const mod10 = count % 10;
@@ -258,6 +296,7 @@
       statusEl.className = "spot-status";
       statusEl.innerHTML = "";
       delete statusEl.dataset.kind;
+      syncSpotlightElapsedTimer();
       return;
     }
     const kind = S.status.kind === "success" || S.status.kind === "error" ? S.status.kind : "info";
@@ -266,7 +305,7 @@
       statusEl.dataset.kind = kind;
       if (kind === "info") {
         statusEl.innerHTML =
-          '<span class="spinner"></span><span class="spot-status-body"><span class="spot-status-text"></span></span>';
+          '<span class="spinner"></span><span class="spot-status-body"><span class="spot-status-text"></span><span class="spot-status-elapsed" aria-hidden="true"></span></span>';
       } else {
         statusEl.innerHTML = `${icon(kind === "success" ? "checkCircle" : "circleAlert")}<span class="spot-status-text"></span>`;
       }
@@ -298,6 +337,7 @@
         if (stepsEl.innerHTML !== stepsHtml) stepsEl.innerHTML = stepsHtml;
       }
     }
+    syncSpotlightElapsedTimer();
   }
 
   function renderResults() {
@@ -365,6 +405,8 @@
     S.applying = false;
     S.applyingId = null;
     S.applySteps = [];
+    S.applyStage = "";
+    S.applyStartedAt = 0;
     S.status = null;
     S.query = "";
     S.selected = 0;
@@ -399,6 +441,9 @@
     S.applying = false;
     S.applyingId = null;
     S.applySteps = [];
+    S.applyStage = "";
+    S.applyStartedAt = 0;
+    syncSpotlightElapsedTimer();
     if (input) input.blur();
     invoke("hide_spotlight").catch(() => {});
   }
@@ -407,6 +452,7 @@
     if (!S.applying) return;
     const payload = progress || {};
     if (payload.profileId && S.applyingId && payload.profileId !== S.applyingId) return;
+    if (payload.stage) S.applyStage = payload.stage;
     recordApplyStage(payload);
     if (payload.message) {
       S.status = {
@@ -423,6 +469,8 @@
     S.applying = true;
     S.applyingId = profile.id;
     S.applySteps = [];
+    S.applyStage = "preparing";
+    S.applyStartedAt = Date.now();
     S.status = {
       kind: "info",
       text: `Применяем профиль «${profile.name}»… Если появится запрос UAC, подтвердите его.`,
@@ -435,6 +483,8 @@
       S.applying = false;
       S.applyingId = null;
       S.applySteps = [];
+      S.applyStage = "";
+      S.applyStartedAt = 0;
       input.disabled = false;
       S.status = { kind: "success", text: result.message || `Профиль «${profile.name}» применён` };
       renderResults();
@@ -446,6 +496,8 @@
       S.applying = false;
       S.applyingId = null;
       S.applySteps = [];
+      S.applyStage = "";
+      S.applyStartedAt = 0;
       input.disabled = false;
       S.status = { kind: "error", text: normalizeError(error) };
       renderResults();

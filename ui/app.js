@@ -397,11 +397,47 @@
   };
 
   let applyProgressClearTimer = null;
+  let applyProgressElapsedTimer = null;
 
   function clearApplyProgressTimer() {
     if (applyProgressClearTimer) {
       clearTimeout(applyProgressClearTimer);
       applyProgressClearTimer = null;
+    }
+  }
+
+  function formatElapsed(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    if (total < 60) return `${total} с`;
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return rest ? `${minutes} мин ${rest} с` : `${minutes} мин`;
+  }
+
+  function applyProgressElapsedText(progress) {
+    if (!progress || progress.status !== "running" || !progress.startedAt) return "";
+    const seconds = (Date.now() - progress.startedAt) / 1000;
+    const prefix =
+      progress.stage === "uac" ? "Ожидание подтверждения UAC" : "Выполняется в фоне";
+    return `${prefix} · ${formatElapsed(seconds)}`;
+  }
+
+  function updateApplyProgressElapsed() {
+    const progress = state.applyProgress;
+    const el = document.querySelector("#apply-progress .apply-progress-elapsed");
+    if (!el) return;
+    const text = applyProgressElapsedText(progress);
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  }
+
+  function syncApplyProgressElapsedTimer(progress) {
+    const running = Boolean(progress && progress.status === "running");
+    if (running && !applyProgressElapsedTimer) {
+      applyProgressElapsedTimer = setInterval(updateApplyProgressElapsed, 1000);
+    } else if (!running && applyProgressElapsedTimer) {
+      clearInterval(applyProgressElapsedTimer);
+      applyProgressElapsedTimer = null;
     }
   }
 
@@ -414,6 +450,7 @@
       message: "Подготовка к применению профиля…",
       status: "running",
       steps: [],
+      startedAt: Date.now(),
       external: Boolean(external),
     };
   }
@@ -453,6 +490,7 @@
         message: message || "Применение профиля…",
         status: "running",
         steps: [],
+        startedAt: Date.now(),
         external,
       };
       state.applyProgress = progress;
@@ -470,6 +508,7 @@
         message: message || "Применение профиля…",
         status: "running",
         steps: [],
+        startedAt: Date.now(),
         external: !state.applying,
       };
       state.applyProgress = progress;
@@ -566,6 +605,7 @@
     const cls = progress.status === "error" ? "error" : progress.status === "done" ? "done" : "running";
     const title = esc(applyProgressTitle(progress));
     const closeButton = running ? "" : applyProgressCloseHtml();
+    const elapsed = applyProgressElapsedText(progress);
     const stepsHtml = progress.steps.length
       ? `<ol class="apply-steps">${progress.steps
           .map((step) => {
@@ -583,6 +623,7 @@
         <div class="apply-progress-main">
           <div class="apply-progress-title">${title}</div>
           <div class="apply-progress-message">${esc(progress.message || "…")}</div>
+          <div class="apply-progress-elapsed" aria-hidden="true"${elapsed ? "" : " hidden"}>${esc(elapsed)}</div>
         </div>
         ${closeButton}
       </div>
@@ -603,6 +644,13 @@
     const messageEl = panel.querySelector(".apply-progress-message");
     const message = progress.message || "…";
     if (messageEl && messageEl.textContent !== message) messageEl.textContent = message;
+
+    const elapsedEl = panel.querySelector(".apply-progress-elapsed");
+    if (elapsedEl) {
+      const elapsed = applyProgressElapsedText(progress);
+      if (elapsedEl.textContent !== elapsed) elapsedEl.textContent = elapsed;
+      elapsedEl.hidden = !elapsed;
+    }
 
     // Иконку статуса меняем только при смене состояния, чтобы не перезапускать
     // CSS-анимацию спиннера на каждом сообщении о ходе применения.
@@ -663,6 +711,7 @@
   function updateApplyProgressDom() {
     const panel = document.getElementById("apply-progress");
     const progress = state.applyProgress;
+    syncApplyProgressElapsedTimer(progress);
     if (!progress) {
       if (panel) panel.remove();
       updateEditorMeta();
@@ -1086,6 +1135,7 @@
   function refreshUI() {
     renderChrome();
     renderView();
+    syncApplyProgressElapsedTimer(state.applyProgress);
   }
 
   function loadingViewHtml() {
