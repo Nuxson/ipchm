@@ -49,6 +49,21 @@ cargo tauri build
 
 Сборка с `bundle.createUpdaterArtifacts: true` создаёт рядом с установщиком `IPCHM_<версия>_x64-setup.exe` файл подписи `IPCHM_<версия>_x64-setup.exe.sig`.
 
+Версию и релизный коммит можно подготовить скриптом `scripts/bump-version.ps1`:
+
+```powershell
+# Увеличить patch-версию (1.2.3 -> 1.2.4) и закоммитить файлы версии и уже подготовленные изменения
+.\scripts\bump-version.ps1
+
+# Включить в коммит все текущие изменения, создать тег и отправить его в origin
+.\scripts\bump-version.ps1 -All -Tag -Push
+
+# Задать версию явно
+.\scripts\bump-version.ps1 -Version 1.3.0 -Tag -Push
+```
+
+Скрипт обновляет `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` и `Cargo.lock` (только пакет `ipchm`), создаёт коммит `Release v<версия>` и не позволяет понизить версию или повторно использовать существующий тег. Без `-All` незаиндексированные изменения остаются в рабочей копии.
+
 Релиз собирается и публикуется скриптом (версия берётся из `src-tauri/tauri.conf.json` и должна совпадать с версией в `src-tauri/Cargo.toml`):
 
 ```powershell
@@ -95,6 +110,7 @@ ui/
   index.html, app.js, styles.css, theme.css — главное окно
   spotlight.html, spotlight.js, spotlight.css — оверлей быстрого вызова
 scripts/
+  bump-version.ps1            — повышение версии, релизный коммит, тег и push
   release.ps1                 — сборка, подпись и публикация релиза с latest.json
 .github/
   release-notes/              — примечания к релизам (v<версия>.md)
