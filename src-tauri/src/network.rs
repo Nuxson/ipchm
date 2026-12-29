@@ -439,8 +439,91 @@ fn is_adapter_connected(adapter: &AdapterInfo) -> bool {
     adapter.status.eq_ignore_ascii_case("up")
 }
 
+/// Шлюз, доступность которого покажет, что адаптер подключён к нужной сети,
+/// а не просто получил параметры профиля при поднятом линке.
+fn verification_gateway(profile: &Profile, adapter: &AdapterInfo) -> Option<Ipv4Addr> {
+    match profile.ip_mode {
+        IpMode::Static => parse_ipv4(&profile.gateway),
+        IpMode::Dhcp => adapter
+            .gateway
+            .iter()
+            .find_map(|value| parse_ipv4(value)),
+    }
+}
+
+fn verification_source_ip(profile: &Profile, adapter: &AdapterInfo) -> Option<Ipv4Addr> {
+    if profile.ip_mode == IpMode::Static {
+        if let Some(expected) = parse_ipv4(&profile.ip_address) {
+            if adapter
+                .ipv4
+                .iter()
+                .any(|value| parse_ipv4(value) == Some(expected))
+            {
+                return Some(expected);
+            }
+        }
+    }
+
+    adapter
+        .ipv4
+        .iter()
+        .filter_map(|value| parse_ipv4(value))
+        .find(|ip| !ip.is_link_local())
+        .or_else(|| adapter.ipv4.iter().find_map(|value| parse_ipv4(value)))
+}
+
+fn ping_gateway(source: Ipv4Addr, gateway: Ipv4Addr) -> bool {
+    let source = source.to_string();
+    let gateway = gateway.to_string();
+    let output = Command::new("ping.exe")
+        .args(["-4", "-n", "1", "-w", "1200", "-S", &source, &gateway])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    matches!(output, Ok(output) if output.status.success())
+}
+
+/// Некоторые устройства не отвечают на ICMP, но успешно отвечают на ARP.
+/// Проверяем состояние соседней записи только после неудачного ping.
+fn gateway_resolved_in_arp(adapter: &AdapterInfo, gateway: Ipv4Addr) -> bool {
+    if adapter.if_index == 0 {
+        return false;
+    }
+
+    let script = format!(
+        "$state = Get-NetNeighbor -InterfaceIndex {} -AddressFamily IPv4 -IPAddress '{}' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty State; [Console]::Out.Write([string]$state)",
+        adapter.if_index, gateway
+    );
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    match output {
+        Ok(output) if output.status.success() => {
+            let state = String::from_utf8_lossy(&output.stdout);
+            let state = state.trim();
+            state.eq_ignore_ascii_case("Reachable") || state.eq_ignore_ascii_case("Permanent")
+        }
+        _ => false,
+    }
+}
+
+fn gateway_reachable(adapter: &AdapterInfo, source: Ipv4Addr, gateway: Ipv4Addr) -> bool {
+    ping_gateway(source, gateway) || gateway_resolved_in_arp(adapter, gateway)
+}
+
 /// Дожидается, пока Windows применит настройки, и убеждается, что параметры
-/// адаптера совпадают с профилем, а подключение активно.
+/// адаптера совпадают с профилем, подключение активно, а шлюз выбранной сети
+/// действительно доступен с этого адаптера.
 fn verify_applied(
     profile: &Profile,
     adapter_id: &str,
@@ -452,7 +535,10 @@ fn verify_applied(
     loop {
         attempt += 1;
         if attempt == 1 {
-            progress("verifying", "Проверка применённых параметров и подключения…");
+            progress(
+                "verifying",
+                "Проверка применённых параметров и доступности сети…",
+            );
         } else {
             progress(
                 "verifying",
@@ -475,6 +561,20 @@ fn verify_applied(
                             adapter.status.trim()
                         };
                         format!("адаптер не подключён (состояние: {status})")
+                    } else if let Some(gateway) = verification_gateway(profile, adapter) {
+                        match verification_source_ip(profile, adapter) {
+                            Some(source) => {
+                                if gateway_reachable(adapter, source, gateway) {
+                                    return Ok(adapter.clone());
+                                }
+                                format!(
+                                    "основной шлюз {gateway} недоступен с адреса {source} (нет отклика) — проверьте, что адаптер подключён к сети этого профиля"
+                                )
+                            }
+                            None => format!(
+                                "не удалось определить IPv4-адрес адаптера для проверки шлюза {gateway}"
+                            ),
+                        }
                     } else {
                         return Ok(adapter.clone());
                     }

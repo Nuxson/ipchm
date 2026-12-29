@@ -88,6 +88,200 @@
   const ESCAPE_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch]);
 
+  function setHtmlIfChanged(element, html) {
+    if (!element || element.__ipchmHtml === html) return false;
+    if (element.innerHTML === html) {
+      element.__ipchmHtml = html;
+      return false;
+    }
+    element.__ipchmHtml = html;
+    element.innerHTML = html;
+    return true;
+  }
+
+  function safeMarkdownUrl(value) {
+    const url = String(value || "")
+      .trim()
+      .replace(/^<|>$/g, "");
+    if (/^(https?:\/\/|mailto:)/i.test(url)) return url;
+    return "";
+  }
+
+  function markdownInline(raw) {
+    const tokens = [];
+    const put = (html) => {
+      const key = `\u0000${tokens.length}\u0000`;
+      tokens.push(html);
+      return key;
+    };
+    let text = String(raw ?? "").replace(/\u0000/g, "");
+    text = text.replace(/`([^`\n]+)`/g, (_, code) => put(`<code>${esc(code)}</code>`));
+    text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
+      const safe = safeMarkdownUrl(url);
+      if (!safe) return match;
+      return put(
+        `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${markdownInline(label)}</a>`
+      );
+    });
+    text = esc(text);
+    text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+    text = text.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    text = text.replace(/(^|[^_\w])_([^_\n]+)_(?=[^\w]|$)/g, "$1<em>$2</em>");
+    let guard = 0;
+    while (text.includes("\u0000") && guard < 10) {
+      let changed = false;
+      text = text.replace(/\u0000(\d+)\u0000/g, (_, index) => {
+        changed = true;
+        return tokens[Number(index)] ?? "";
+      });
+      if (!changed) break;
+      guard += 1;
+    }
+    return text;
+  }
+
+  function splitMarkdownTableRow(line) {
+    let trimmed = String(line || "").trim();
+    if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+    return trimmed.split("|").map((cell) => cell.trim());
+  }
+
+  function markdownToHtml(raw) {
+    const source = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
+    if (!source) return "";
+    const lines = source.split("\n");
+    const html = [];
+    const tableSeparator =
+      /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+    const isBlockStart = (line) =>
+      /^\s*```/.test(line) ||
+      /^\s*#{1,6}\s+/.test(line) ||
+      /^\s*>\s?/.test(line) ||
+      /^\s*[-*+]\s+/.test(line) ||
+      /^\s*\d+[.)]\s+/.test(line) ||
+      /^\s*([-*_])(\s*\1){2,}\s*$/.test(line);
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+
+      if (/^\s*```/.test(line)) {
+        const code = [];
+        i += 1;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) {
+          code.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        html.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
+        continue;
+      }
+
+      const heading = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+      if (heading) {
+        const level = heading[1].length;
+        html.push(`<h${level}>${markdownInline(heading[2])}</h${level}>`);
+        i += 1;
+        continue;
+      }
+
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        html.push("<hr />");
+        i += 1;
+        continue;
+      }
+
+      if (i + 1 < lines.length && line.includes("|") && tableSeparator.test(lines[i + 1])) {
+        const header = splitMarkdownTableRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          rows.push(splitMarkdownTableRow(lines[i]));
+          i += 1;
+        }
+        const headHtml = header.map((cell) => `<th>${markdownInline(cell)}</th>`).join("");
+        const bodyHtml = rows
+          .map(
+            (row) =>
+              `<tr>${header
+                .map((_, index) => `<td>${markdownInline(row[index] || "")}</td>`)
+                .join("")}</tr>`
+          )
+          .join("");
+        html.push(
+          `<table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`
+        );
+        continue;
+      }
+
+      if (/^\s*>\s?/.test(line)) {
+        const quote = [];
+        while (i < lines.length) {
+          const match = /^\s*>\s?(.*)$/.exec(lines[i]);
+          if (!match) break;
+          quote.push(match[1]);
+          i += 1;
+        }
+        html.push(`<blockquote>${markdownToHtml(quote.join("\n"))}</blockquote>`);
+        continue;
+      }
+
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length) {
+          const match = /^\s*[-*+]\s+(.+)$/.exec(lines[i]);
+          if (!match) break;
+          items.push(`<li>${markdownInline(match[1])}</li>`);
+          i += 1;
+        }
+        html.push(`<ul>${items.join("")}</ul>`);
+        continue;
+      }
+
+      if (/^\s*\d+[.)]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length) {
+          const match = /^\s*\d+[.)]\s+(.+)$/.exec(lines[i]);
+          if (!match) break;
+          items.push(`<li>${markdownInline(match[1])}</li>`);
+          i += 1;
+        }
+        html.push(`<ol>${items.join("")}</ol>`);
+        continue;
+      }
+
+      const paragraph = [];
+      while (i < lines.length) {
+        const current = lines[i];
+        if (!current.trim() || isBlockStart(current)) break;
+        if (
+          i + 1 < lines.length &&
+          current.includes("|") &&
+          tableSeparator.test(lines[i + 1])
+        ) {
+          break;
+        }
+        paragraph.push(current);
+        i += 1;
+      }
+      if (paragraph.length) {
+        html.push(`<p>${paragraph.map(markdownInline).join("<br />")}</p>`);
+      } else {
+        html.push(`<p>${markdownInline(line)}</p>`);
+        i += 1;
+      }
+    }
+
+    return html.join("");
+  }
+
   function normalizeError(error) {
     if (typeof error === "string") return error;
     if (error && typeof error.message === "string") return error.message;
@@ -118,7 +312,7 @@
       const raw = localStorage.getItem(UPDATE_LOG_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       if (Array.isArray(parsed)) {
-        state.updateLog = parsed
+        return parsed
           .filter((entry) => entry && typeof entry.text === "string")
           .map((entry) => ({
             at: Number(entry.at) || Date.now(),
@@ -128,8 +322,9 @@
           .slice(-UPDATE_LOG_LIMIT);
       }
     } catch {
-      state.updateLog = [];
+      // Повреждённый журнал игнорируем.
     }
+    return [];
   }
 
   function saveUpdateLog() {
@@ -148,7 +343,7 @@
     return entries
       .map(
         (entry) =>
-          `<div class="update-log-item ${esc(entry.level || "info")}"><span class="update-log-time">${esc(formatLogTime(entry.at))}</span><span class="update-log-text">${esc(entry.text)}</span></div>`
+          `<div class="update-log-item ${esc(entry.level || "info")}"><span class="update-log-time">${esc(formatLogTime(entry.at))}</span><div class="update-log-text markdown-body">${markdownToHtml(entry.text)}</div></div>`
       )
       .join("");
   }
@@ -343,38 +538,48 @@
     return '<span class="spinner"></span>';
   }
 
+  function applyProgressTitle(progress) {
+    return progress.profileName
+      ? `Применение профиля «${progress.profileName}»`
+      : "Применение профиля";
+  }
+
+  function applyProgressCloseHtml() {
+    return `<button class="icon-btn apply-progress-close" type="button" data-action="dismiss-apply-progress" title="Скрыть" aria-label="Скрыть">${icon("x")}</button>`;
+  }
+
+  function applyProgressStepIcon(status) {
+    if (status === "done") return icon("check");
+    if (status === "running") return '<span class="spinner"></span>';
+    return icon("circleAlert");
+  }
+
+  function applyProgressStepLabelHtml(step) {
+    const count = step.count > 1 ? `<span class="apply-step-count">×${step.count}</span>` : "";
+    return `${esc(step.label || "Применение профиля")}${count}`;
+  }
+
   function applyProgressHtml() {
     const progress = state.applyProgress;
     if (!progress) return "";
     const running = progress.status === "running";
     const cls = progress.status === "error" ? "error" : progress.status === "done" ? "done" : "running";
-    const title = progress.profileName
-      ? `Применение профиля «${esc(progress.profileName)}»`
-      : "Применение профиля";
-    const closeButton = running
-      ? ""
-      : `<button class="icon-btn apply-progress-close" type="button" data-action="dismiss-apply-progress" title="Скрыть" aria-label="Скрыть">${icon("x")}</button>`;
+    const title = esc(applyProgressTitle(progress));
+    const closeButton = running ? "" : applyProgressCloseHtml();
     const stepsHtml = progress.steps.length
       ? `<ol class="apply-steps">${progress.steps
           .map((step) => {
-            const stepIcon =
-              step.status === "done"
-                ? icon("check")
-                : step.status === "running"
-                  ? '<span class="spinner"></span>'
-                  : icon("circleAlert");
-            const count = step.count > 1 ? `<span class="apply-step-count">×${step.count}</span>` : "";
             const detail = step.message ? ` title="${esc(step.message)}"` : "";
             return `<li class="apply-step ${esc(step.status)}"${detail}>
-              <span class="apply-step-icon">${stepIcon}</span>
-              <span class="apply-step-label">${esc(step.label)}${count}</span>
+              <span class="apply-step-icon" data-status="${esc(step.status)}">${applyProgressStepIcon(step.status)}</span>
+              <span class="apply-step-label">${applyProgressStepLabelHtml(step)}</span>
             </li>`;
           })
           .join("")}</ol>`
       : "";
     return `<div class="apply-progress ${cls}" id="apply-progress" role="status" aria-live="polite">
       <div class="apply-progress-head">
-        <span class="apply-progress-icon">${applyProgressIcon(progress.status)}</span>
+        <span class="apply-progress-icon" data-status="${esc(progress.status)}">${applyProgressIcon(progress.status)}</span>
         <div class="apply-progress-main">
           <div class="apply-progress-title">${title}</div>
           <div class="apply-progress-message">${esc(progress.message || "…")}</div>
@@ -385,16 +590,89 @@
     </div>`;
   }
 
+  function updateApplyProgressPanel(panel, progress) {
+    const running = progress.status === "running";
+    const cls = progress.status === "error" ? "error" : progress.status === "done" ? "done" : "running";
+    const panelClass = `apply-progress ${cls}`;
+    if (panel.className !== panelClass) panel.className = panelClass;
+
+    const titleEl = panel.querySelector(".apply-progress-title");
+    const title = applyProgressTitle(progress);
+    if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
+
+    const messageEl = panel.querySelector(".apply-progress-message");
+    const message = progress.message || "…";
+    if (messageEl && messageEl.textContent !== message) messageEl.textContent = message;
+
+    // Иконку статуса меняем только при смене состояния, чтобы не перезапускать
+    // CSS-анимацию спиннера на каждом сообщении о ходе применения.
+    const iconEl = panel.querySelector(".apply-progress-icon");
+    if (iconEl && iconEl.dataset.status !== progress.status) {
+      iconEl.dataset.status = progress.status;
+      iconEl.innerHTML = applyProgressIcon(progress.status);
+    }
+
+    const head = panel.querySelector(".apply-progress-head");
+    const close = panel.querySelector(".apply-progress-close");
+    if (running) {
+      if (close) close.remove();
+    } else if (!close && head) {
+      head.insertAdjacentHTML("beforeend", applyProgressCloseHtml());
+    }
+
+    const steps = progress.steps;
+    let list = panel.querySelector(".apply-steps");
+    if (!steps.length) {
+      if (list) list.remove();
+      return;
+    }
+    if (!list) {
+      list = document.createElement("ol");
+      list.className = "apply-steps";
+      panel.appendChild(list);
+    }
+    for (let index = 0; index < steps.length; index += 1) {
+      const step = steps[index];
+      let item = list.children[index];
+      if (!item) {
+        item = document.createElement("li");
+        item.innerHTML = `<span class="apply-step-icon"></span><span class="apply-step-label"></span>`;
+        list.appendChild(item);
+      }
+      const itemClass = `apply-step ${step.status}`;
+      if (item.className !== itemClass) item.className = itemClass;
+      const detail = step.message || "";
+      if (detail) {
+        if (item.title !== detail) item.title = detail;
+      } else if (item.hasAttribute("title")) {
+        item.removeAttribute("title");
+      }
+      const stepIcon = item.querySelector(".apply-step-icon");
+      if (stepIcon && stepIcon.dataset.status !== step.status) {
+        stepIcon.dataset.status = step.status;
+        stepIcon.innerHTML = applyProgressStepIcon(step.status);
+      }
+      const labelEl = item.querySelector(".apply-step-label");
+      if (labelEl) setHtmlIfChanged(labelEl, applyProgressStepLabelHtml(step));
+    }
+    while (list.children.length > steps.length) {
+      list.removeChild(list.lastElementChild);
+    }
+  }
+
   function updateApplyProgressDom() {
     const panel = document.getElementById("apply-progress");
-    const html = applyProgressHtml();
-    if (panel && panel.parentElement) {
-      if (html) panel.outerHTML = html;
-      else panel.remove();
+    const progress = state.applyProgress;
+    if (!progress) {
+      if (panel) panel.remove();
       updateEditorMeta();
       return;
     }
-    if (!html) return;
+    if (panel && panel.parentElement) {
+      updateApplyProgressPanel(panel, progress);
+      updateEditorMeta();
+      return;
+    }
     if (state.view === "profiles" && state.draft && !state.loading && !state.fatalError) {
       refreshUI();
     }
@@ -802,6 +1080,7 @@
       return;
     }
     root.innerHTML = profilesViewHtml();
+    updateEditorMeta();
   }
 
   function refreshUI() {
@@ -1160,7 +1439,7 @@
     const badge = document.getElementById("editor-badge");
     if (badge) {
       badge.className = editorBadgeClass();
-      badge.innerHTML = editorBadgeInner();
+      setHtmlIfChanged(badge, editorBadgeInner());
     }
 
     const saveInfo = saveStateInfo();
@@ -1168,21 +1447,27 @@
     if (stateEl) {
       stateEl.className = `save-state ${saveInfo.cls}`;
       const textEl = document.getElementById("save-state-text");
-      if (textEl) textEl.textContent = saveInfo.text;
+      if (textEl && textEl.textContent !== saveInfo.text) textEl.textContent = saveInfo.text;
     }
 
     const busy = state.saving || state.applying;
     const saveBtn = document.getElementById("btn-save");
     if (saveBtn) {
       saveBtn.disabled = busy;
-      saveBtn.innerHTML = state.saving ? '<span class="spinner"></span><span>Сохранение…</span>' : "<span>Сохранить</span>";
+      setHtmlIfChanged(
+        saveBtn,
+        state.saving ? '<span class="spinner"></span><span>Сохранение…</span>' : "<span>Сохранить</span>"
+      );
     }
     const applyBtn = document.getElementById("btn-apply");
     if (applyBtn) {
       applyBtn.disabled = busy;
-      applyBtn.innerHTML = state.applying
-        ? '<span class="spinner"></span><span>Применяется…</span>'
-        : `${icon("bolt")}<span>Применить</span>`;
+      setHtmlIfChanged(
+        applyBtn,
+        state.applying
+          ? '<span class="spinner"></span><span>Применяется…</span>'
+          : `${icon("bolt")}<span>Применить</span>`
+      );
     }
     const deleteBtn = document.querySelector('#editor-panel [data-action="delete-profile"]');
     if (deleteBtn) deleteBtn.disabled = busy;
@@ -1453,7 +1738,7 @@
       : "";
     const updateNotes =
       state.updateInfo && state.updateInfo.notes && !state.updateInstalling
-        ? `<div class="update-notes">${esc(state.updateInfo.notes.trim())}</div>`
+        ? `<div class="update-notes markdown-body">${markdownToHtml(state.updateInfo.notes)}</div>`
         : "";
     const updateButtons = [
       state.updateInfo && !state.updateInstalling
@@ -1595,6 +1880,7 @@
           <div class="dialog-icon ${isUpdate ? "accent" : ""}">${icon(isDelete ? "trash" : isUpdate ? "download" : "circleAlert")}</div>
           <h3 id="dialog-title">${esc(dialog.title)}</h3>
           <p class="dialog-text" id="dialog-text">${esc(dialog.text)}</p>
+          ${dialog.notesHtml ? `<div class="dialog-notes markdown-body">${dialog.notesHtml}</div>` : ""}
           <div class="dialog-actions">
             <button class="btn btn-subtle" type="button" data-dialog-cancel="true">${esc(dialog.cancelLabel || "Отмена")}</button>
             <button class="btn ${isDelete || dialog.confirmDanger ? "btn-danger-solid" : "btn-accent"}" type="button" data-dialog-confirm="true">${esc(dialog.confirmLabel || "Продолжить")}</button>
@@ -1887,12 +2173,13 @@
   // ---------------------------------------------------------------------------
 
   function promptUpdateInstall(info) {
-    const notes = info.notes ? `\n\n${String(info.notes).trim()}` : "";
+    const notesHtml = info.notes ? markdownToHtml(info.notes) : "";
     appendUpdateLog("available", `Предложено установить обновление ${info.version}.`);
     openDialog({
       type: "update",
       title: `Доступно обновление ${info.version}`,
-      text: `Текущая версия: ${info.currentVersion}. Обновление будет скачано с GitHub, установлено автоматически, после чего приложение перезапустится.${notes}`,
+      text: `Текущая версия: ${info.currentVersion}. Обновление будет скачано с GitHub, установлено автоматически, после чего приложение перезапустится.`,
+      notesHtml,
       confirmLabel: "Обновить",
       cancelLabel: "Позже",
       onConfirm: () => startUpdateInstall(),

@@ -257,26 +257,46 @@
     if (!S.status) {
       statusEl.className = "spot-status";
       statusEl.innerHTML = "";
+      delete statusEl.dataset.kind;
       return;
     }
-    if (S.status.kind === "info") {
-      statusEl.className = "spot-status show info";
-      const stepsHtml = S.applySteps.length
-        ? `<span class="spot-status-steps">${S.applySteps
-            .map((step) => {
-              const count = step.count > 1 ? ` ×${step.count}` : "";
-              const detail = step.message ? ` title="${esc(step.message)}"` : "";
-              return `<span class="spot-status-step ${esc(step.status)}"${detail}>${esc(step.label)}${count}</span>`;
-            })
-            .join("")}</span>`
-        : "";
-      statusEl.innerHTML = `<span class="spinner"></span><span class="spot-status-body"><span class="spot-status-text">${esc(S.status.text)}</span>${stepsHtml}</span>`;
-    } else if (S.status.kind === "success") {
-      statusEl.className = "spot-status show success";
-      statusEl.innerHTML = `${icon("checkCircle")}<span class="spot-status-text">${esc(S.status.text)}</span>`;
-    } else {
-      statusEl.className = "spot-status show error";
-      statusEl.innerHTML = `${icon("circleAlert")}<span class="spot-status-text">${esc(S.status.text)}</span>`;
+    const kind = S.status.kind === "success" || S.status.kind === "error" ? S.status.kind : "info";
+    const statusClass = `spot-status show ${kind}`;
+    if (statusEl.dataset.kind !== kind || !statusEl.firstElementChild) {
+      statusEl.dataset.kind = kind;
+      if (kind === "info") {
+        statusEl.innerHTML =
+          '<span class="spinner"></span><span class="spot-status-body"><span class="spot-status-text"></span></span>';
+      } else {
+        statusEl.innerHTML = `${icon(kind === "success" ? "checkCircle" : "circleAlert")}<span class="spot-status-text"></span>`;
+      }
+    }
+    if (statusEl.className !== statusClass) statusEl.className = statusClass;
+
+    const textEl = statusEl.querySelector(".spot-status-text");
+    const text = S.status.text || "";
+    if (textEl && textEl.textContent !== text) textEl.textContent = text;
+
+    if (kind === "info") {
+      const body = statusEl.querySelector(".spot-status-body");
+      let stepsEl = statusEl.querySelector(".spot-status-steps");
+      if (!S.applySteps.length) {
+        if (stepsEl) stepsEl.remove();
+      } else if (body) {
+        if (!stepsEl) {
+          stepsEl = document.createElement("span");
+          stepsEl.className = "spot-status-steps";
+          body.appendChild(stepsEl);
+        }
+        const stepsHtml = S.applySteps
+          .map((step) => {
+            const count = step.count > 1 ? ` ×${step.count}` : "";
+            const detail = step.message ? ` title="${esc(step.message)}"` : "";
+            return `<span class="spot-status-step ${esc(step.status)}"${detail}>${esc(step.label)}${count}</span>`;
+          })
+          .join("");
+        if (stepsEl.innerHTML !== stepsHtml) stepsEl.innerHTML = stepsHtml;
+      }
     }
   }
 
