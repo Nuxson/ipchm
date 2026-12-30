@@ -1,14 +1,53 @@
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 use crate::models::{AdapterInfo, ApplyResult, DnsMode, IpMode, Profile};
 use crate::store::validate_profile;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CP_OEMCP: u32 = 1;
+
+fn system32_dir() -> PathBuf {
+    let mut buffer = [0u16; 260];
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length > 0 && length < buffer.len() {
+        return PathBuf::from(OsString::from_wide(&buffer[..length]));
+    }
+    PathBuf::from(r"C:\Windows\System32")
+}
+
+fn system32_exe(name: &str) -> PathBuf {
+    system32_dir().join(name)
+}
+
+fn powershell_exe() -> PathBuf {
+    system32_dir()
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+fn powershell_command() -> Command {
+    let mut command = Command::new(powershell_exe());
+    // Не позволяем PowerShell искать модули (NetAdapter, NetTCPIP и др.)
+    // в пользовательских папках, доступных на запись обычному процессу:
+    // elevated-helper запускает PowerShell от администратора.
+    let system_modules = system32_dir()
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("Modules");
+    command.env("PSModulePath", system_modules);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
 
 const ADAPTERS_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
@@ -44,7 +83,7 @@ ConvertTo-Json -InputObject $adapters -Depth 5 -Compress
 
 /// Возвращает сетевые адаптеры Windows через PowerShell (NetAdapter + NetIPConfiguration).
 pub fn list_adapters() -> Result<Vec<AdapterInfo>, String> {
-    let output = Command::new("powershell.exe")
+    let output = powershell_command()
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -54,7 +93,6 @@ pub fn list_adapters() -> Result<Vec<AdapterInfo>, String> {
             "-Command",
             ADAPTERS_SCRIPT,
         ])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Не удалось запустить PowerShell: {e}"))?;
 
@@ -131,7 +169,7 @@ fn decode_console(bytes: &[u8]) -> String {
 }
 
 fn run_netsh(args: &[String]) -> Result<(), String> {
-    let output = Command::new("netsh")
+    let output = Command::new(system32_exe("netsh.exe"))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -475,7 +513,7 @@ fn verification_source_ip(profile: &Profile, adapter: &AdapterInfo) -> Option<Ip
 fn ping_gateway(source: Ipv4Addr, gateway: Ipv4Addr) -> bool {
     let source = source.to_string();
     let gateway = gateway.to_string();
-    let output = Command::new("ping.exe")
+    let output = Command::new(system32_exe("ping.exe"))
         .args(["-4", "-n", "1", "-w", "1200", "-S", &source, &gateway])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
@@ -494,7 +532,7 @@ fn gateway_resolved_in_arp(adapter: &AdapterInfo, gateway: Ipv4Addr) -> bool {
         "$state = Get-NetNeighbor -InterfaceIndex {} -AddressFamily IPv4 -IPAddress '{}' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty State; [Console]::Out.Write([string]$state)",
         adapter.if_index, gateway
     );
-    let output = Command::new("powershell.exe")
+    let output = powershell_command()
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -504,7 +542,6 @@ fn gateway_resolved_in_arp(adapter: &AdapterInfo, gateway: Ipv4Addr) -> bool {
             "-Command",
             &script,
         ])
-        .creation_flags(CREATE_NO_WINDOW)
         .output();
 
     match output {

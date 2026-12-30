@@ -24,6 +24,12 @@
 .PARAMETER SkipBuild
     Не запускать сборку Tauri, использовать уже готовые артефакты в target/release.
 
+.PARAMETER BuildOnly
+    Только собрать установщик и портативный exe без ключа подписи и без публикации.
+
+.PARAMETER Sign
+    Подписать уже собранный установщик в target/release перед публикацией (вместе с -SkipBuild).
+
 .EXAMPLE
     .\scripts\release.ps1 -NotesFile .github\release-notes\v1.2.0.md
 #>
@@ -31,7 +37,9 @@ param(
     [string]$Repo = "Nuxson/ipchm",
     [string]$NotesFile = "",
     [switch]$GenerateNotes,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$BuildOnly,
+    [switch]$Sign
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,26 +66,91 @@ if ($cargoVersion -ne $version) {
     Fail "Версии не совпадают: tauri.conf.json = $version, Cargo.toml = $cargoVersion"
 }
 
-if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
-    $defaultKey = Join-Path $env:USERPROFILE ".tauri\ipchm-updater.key"
-    if (Test-Path $defaultKey) {
-        $env:TAURI_SIGNING_PRIVATE_KEY = $defaultKey
-    } else {
-        Fail "Не задан TAURI_SIGNING_PRIVATE_KEY и не найден ключ $defaultKey"
-    }
-}
-
-if (-not $SkipBuild) {
-    Write-Host "Сборка IPCHM $version с подписью обновлений..." -ForegroundColor Cyan
-    & cmd /c "npx --yes @tauri-apps/cli@^2 build"
-    if ($LASTEXITCODE -ne 0) { Fail "Сборка завершилась с ошибкой (код $LASTEXITCODE)" }
-}
-
 $nsisDir = Join-Path $root "target/release/bundle/nsis"
 $setupName = "IPCHM_${version}_x64-setup.exe"
 $setupPath = Join-Path $nsisDir $setupName
 $sigPath = "$setupPath.sig"
 $portablePath = Join-Path $root "target/release/ipchm.exe"
+
+$needsSigning = (-not $BuildOnly) -and ((-not $SkipBuild) -or $Sign)
+$signingKeyPath = $null
+if ($needsSigning) {
+    if (-not $env:TAURI_SIGNING_PRIVATE_KEY -and -not $env:TAURI_SIGNING_PRIVATE_KEY_PATH) {
+        $defaultKey = Join-Path $env:USERPROFILE ".tauri\ipchm-updater.key"
+        if (Test-Path $defaultKey) {
+            $signingKeyPath = $defaultKey
+        } else {
+            Fail "Не задан TAURI_SIGNING_PRIVATE_KEY и не найден ключ $defaultKey"
+        }
+    } elseif ($env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path -LiteralPath $env:TAURI_SIGNING_PRIVATE_KEY)) {
+        $signingKeyPath = $env:TAURI_SIGNING_PRIVATE_KEY
+    }
+}
+
+$tauriCli = Join-Path $root "node_modules\.bin\tauri.cmd"
+if (-not $SkipBuild) {
+    $savedKey = $env:TAURI_SIGNING_PRIVATE_KEY
+    $savedKeyPath = $env:TAURI_SIGNING_PRIVATE_KEY_PATH
+    $savedKeyPassword = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+    $buildOverridePath = Join-Path ([System.IO.Path]::GetTempPath()) ("ipchm-tauri-build-" + [Guid]::NewGuid().ToString("N") + ".json")
+    [System.IO.File]::WriteAllText($buildOverridePath, '{"bundle":{"createUpdaterArtifacts":false}}', [System.Text.UTF8Encoding]::new($false))
+
+    # Сборка и npm ci не должны видеть ключ подписи: build.rs, proc-macro и
+    # зависимости не должны иметь возможности его прочитать.
+    Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PATH, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+    $installExitCode = 1
+    $buildExitCode = 1
+    try {
+        Write-Host "Установка зафиксированной версии Tauri CLI..." -ForegroundColor Cyan
+        & npm.cmd ci --ignore-scripts --no-audit --no-fund
+        $installExitCode = $LASTEXITCODE
+        if ($installExitCode -eq 0) {
+            if (-not (Test-Path -LiteralPath $tauriCli)) {
+                Fail "Не найден Tauri CLI после установки зависимостей: $tauriCli"
+            }
+            Write-Host "Сборка IPCHM $version без доступа к ключу подписи..." -ForegroundColor Cyan
+            & $tauriCli build --config $buildOverridePath
+            $buildExitCode = $LASTEXITCODE
+        }
+    } finally {
+        if ($savedKey) { $env:TAURI_SIGNING_PRIVATE_KEY = $savedKey }
+        if ($savedKeyPath) { $env:TAURI_SIGNING_PRIVATE_KEY_PATH = $savedKeyPath }
+        if ($savedKeyPassword) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $savedKeyPassword }
+        Remove-Item $buildOverridePath -Force -ErrorAction SilentlyContinue
+    }
+    if ($installExitCode -ne 0) { Fail "Не удалось установить зависимости Tauri CLI (код $installExitCode)" }
+    if ($buildExitCode -ne 0) { Fail "Сборка завершилась с ошибкой (код $buildExitCode)" }
+
+    if (-not (Test-Path -LiteralPath $setupPath)) { Fail "Не найден установщик после сборки: $setupPath" }
+}
+
+if ($BuildOnly) {
+    foreach ($path in @($setupPath, $portablePath)) {
+        if (-not (Test-Path $path)) { Fail "Не найден артефакт сборки: $path" }
+    }
+    Write-Host "Сборка $tag завершена без подписи и публикации." -ForegroundColor Green
+    exit 0
+}
+
+if ($needsSigning) {
+    if (-not (Test-Path -LiteralPath $setupPath)) { Fail "Не найден установщик для подписи: $setupPath" }
+    Remove-Item $sigPath -Force -ErrorAction SilentlyContinue
+
+    Write-Host "Подпись установщика ключом обновлений..." -ForegroundColor Cyan
+    $signArgs = @("signer", "sign", "--app-version", $version)
+    if ($signingKeyPath) {
+        Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+        $signArgs += @("--private-key-path", $signingKeyPath)
+    } elseif (-not $env:TAURI_SIGNING_PRIVATE_KEY -and $env:TAURI_SIGNING_PRIVATE_KEY_PATH) {
+        $signArgs += @("--private-key-path", $env:TAURI_SIGNING_PRIVATE_KEY_PATH)
+    }
+    $signArgs += $setupPath
+    & $tauriCli @signArgs
+    if ($LASTEXITCODE -ne 0) { Fail "Не удалось подписать установщик (код $LASTEXITCODE)" }
+
+    # Дальше ключ не нужен: не передаём его дочерним gh и другим процессам.
+    Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PATH, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+}
 
 foreach ($path in @($setupPath, $sigPath, $portablePath)) {
     if (-not (Test-Path $path)) { Fail "Не найден артефакт сборки: $path" }

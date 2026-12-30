@@ -1,8 +1,9 @@
-use std::ffi::{c_void, OsStr};
+use std::ffi::{c_void, OsStr, OsString};
 use std::fs;
-use std::os::windows::ffi::OsStrExt;
+use std::io::Read;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,15 +12,18 @@ use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, SHGetKnownFolderPath, ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::models::{ApplyResult, Profile};
 use crate::network;
-use crate::store::write_json_atomic;
+use crate::store::{random_nonce, write_json_atomic_secure};
 
-static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct ElevatedRequest {
@@ -65,13 +69,137 @@ pub fn is_elevated() -> bool {
     }
 }
 
-fn elevated_temp_dir() -> PathBuf {
-    match std::env::var_os("LOCALAPPDATA") {
-        Some(dir) => PathBuf::from(dir)
-            .join("ru.nuxson.ipchm")
-            .join("elevated"),
-        None => std::env::temp_dir().join("ipchm-elevated"),
+fn elevated_temp_dir() -> Result<PathBuf, String> {
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe {
+        SHGetKnownFolderPath(
+            &FOLDERID_LocalAppData,
+            0,
+            std::ptr::null_mut(),
+            &mut raw,
+        )
+    };
+    if hr < 0 || raw.is_null() {
+        return Err("Не удалось определить папку локальных данных пользователя.".to_string());
     }
+    let mut len = 0usize;
+    unsafe {
+        while *raw.add(len) != 0 {
+            len += 1;
+        }
+    }
+    let wide = unsafe { std::slice::from_raw_parts(raw, len) };
+    let base = PathBuf::from(OsString::from_wide(wide));
+    unsafe { CoTaskMemFree(raw as *const c_void) };
+    Ok(base.join("ru.nuxson.ipchm").join("elevated"))
+}
+
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+fn is_reparse_point(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+        Err(_) => false,
+    }
+}
+
+fn prepare_elevated_dir() -> Result<PathBuf, String> {
+    let dir = elevated_temp_dir()?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Не удалось подготовить временную папку: {e}"))?;
+
+    // Папка обмена с повышенным процессом должна принадлежать приложению,
+    // а не быть junction/symlink на чужой каталог.
+    if is_reparse_point(&dir) {
+        return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
+    }
+    if !fs::symlink_metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+        return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
+    }
+    if let Some(parent) = dir.parent() {
+        if is_reparse_point(parent) {
+            return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
+        }
+    }
+    Ok(dir)
+}
+
+fn same_dir(left: &Path, right: &Path) -> bool {
+    left.to_string_lossy()
+        .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+fn file_name_str(path: &Path) -> Result<&str, String> {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| "Некорректное имя временного файла.".to_string())
+}
+
+fn canonical_in_elevated_dir(path: &Path, dir_canon: &Path) -> Result<(PathBuf, String), String> {
+    let name = file_name_str(path)?.to_string();
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Некорректный путь временного файла.".to_string())?;
+    let parent_canon = fs::canonicalize(parent)
+        .map_err(|_| "Временная папка обмена с повышенным процессом не найдена.".to_string())?;
+    if !same_dir(&parent_canon, dir_canon) {
+        return Err("Путь находится вне папки обмена с повышенным процессом.".to_string());
+    }
+    let full = dir_canon.join(&name);
+    if is_reparse_point(&full) {
+        return Err("Временный файл является ссылкой.".to_string());
+    }
+    Ok((full, name))
+}
+
+fn validate_helper_paths(
+    request_path: &Path,
+    response_path: &Path,
+    progress_path: Option<&Path>,
+) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
+    let dir = elevated_temp_dir()?;
+    if is_reparse_point(&dir) {
+        return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
+    }
+    if let Some(parent) = dir.parent() {
+        if is_reparse_point(parent) {
+            return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
+        }
+    }
+    let dir_canon = fs::canonicalize(&dir)
+        .map_err(|_| "Временная папка обмена с повышенным процессом не найдена.".to_string())?;
+
+    let (request, request_name) = canonical_in_elevated_dir(request_path, &dir_canon)?;
+    let nonce = request_name
+        .strip_prefix("request-")
+        .and_then(|value| value.strip_suffix(".json"))
+        .ok_or_else(|| "Некорректное имя файла запроса.".to_string())?;
+    if nonce.is_empty()
+        || nonce.len() > 96
+        || !nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    {
+        return Err("Некорректный идентификатор запроса.".to_string());
+    }
+
+    let (response, response_name) = canonical_in_elevated_dir(response_path, &dir_canon)?;
+    if response_name != format!("response-{nonce}.json") {
+        return Err("Некорректное имя файла ответа.".to_string());
+    }
+
+    let progress = match progress_path {
+        Some(path) => {
+            let (progress, progress_name) = canonical_in_elevated_dir(path, &dir_canon)?;
+            if progress_name != format!("progress-{nonce}.json") {
+                return Err("Некорректное имя файла прогресса.".to_string());
+            }
+            Some(progress)
+        }
+        None => None,
+    };
+
+    Ok((request, response, progress))
 }
 
 fn cleanup_files(paths: &[PathBuf]) {
@@ -91,16 +219,9 @@ pub fn apply_with_elevation(
 ) -> Result<ApplyResult, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Не удалось определить путь к приложению: {e}"))?;
-    let dir = elevated_temp_dir();
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Не удалось подготовить временную папку: {e}"))?;
+    let dir = prepare_elevated_dir()?;
 
-    let nonce = format!(
-        "{:x}-{:x}-{:x}",
-        std::process::id(),
-        crate::store::now_millis(),
-        REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
+    let nonce = random_nonce();
     let request_path = dir.join(format!("request-{nonce}.json"));
     let response_path = dir.join(format!("response-{nonce}.json"));
     let progress_path = dir.join(format!("progress-{nonce}.json"));
@@ -108,7 +229,7 @@ pub fn apply_with_elevation(
     let request = ElevatedRequest {
         profile: profile.clone(),
     };
-    write_json_atomic(&request_path, &request)?;
+    write_json_atomic_secure(&request_path, &request)?;
 
     let params = format!(
         "--elevated-apply \"{}\" \"{}\" \"{}\"",
@@ -203,9 +324,14 @@ pub fn apply_with_elevation(
 /// Точка входа повышенного экземпляра: применяет профиль, сообщает о стадиях
 /// в `progress_path` и записывает ответ в `response_path`.
 pub fn run_helper(request_path: &Path, response_path: &Path, progress_path: Option<&Path>) -> i32 {
+    let (request_path, response_path, progress_path) =
+        match validate_helper_paths(request_path, response_path, progress_path) {
+            Ok(paths) => paths,
+            Err(_) => return 2,
+        };
     let write_progress = |stage: &str, message: &str| {
-        if let Some(path) = progress_path {
-            let _ = write_json_atomic(
+        if let Some(path) = progress_path.as_deref() {
+            let _ = write_json_atomic_secure(
                 path,
                 &ElevatedProgress {
                     stage: stage.to_string(),
@@ -215,12 +341,31 @@ pub fn run_helper(request_path: &Path, response_path: &Path, progress_path: Opti
         }
     };
 
-    let response = match fs::read(request_path)
-        .map_err(|e| format!("Не удалось прочитать запрос: {e}"))
-        .and_then(|bytes| {
-            serde_json::from_slice::<ElevatedRequest>(&bytes)
-                .map_err(|e| format!("Некорректный запрос: {e}"))
-        }) {
+    let read_request = || -> Result<Vec<u8>, String> {
+        let meta = fs::symlink_metadata(&request_path)
+            .map_err(|e| format!("Не удалось прочитать запрос: {e}"))?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Файл запроса является ссылкой.".to_string());
+        }
+        if !meta.is_file() || meta.len() > MAX_REQUEST_BYTES {
+            return Err("Файл запроса имеет недопустимый размер или тип.".to_string());
+        }
+        let file = fs::File::open(&request_path)
+            .map_err(|e| format!("Не удалось прочитать запрос: {e}"))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_REQUEST_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Не удалось прочитать запрос: {e}"))?;
+        if bytes.len() as u64 > MAX_REQUEST_BYTES {
+            return Err("Файл запроса имеет недопустимый размер.".to_string());
+        }
+        Ok(bytes)
+    };
+
+    let response = match read_request().and_then(|bytes| {
+        serde_json::from_slice::<ElevatedRequest>(&bytes)
+            .map_err(|e| format!("Некорректный запрос: {e}"))
+    }) {
         Ok(request) => match network::apply_profile_with_progress(
             &request.profile,
             &|stage, message| write_progress(stage, message),
@@ -243,6 +388,6 @@ pub fn run_helper(request_path: &Path, response_path: &Path, progress_path: Opti
         },
     };
 
-    let _ = write_json_atomic(response_path, &response);
+    let _ = write_json_atomic_secure(&response_path, &response);
     if response.ok { 0 } else { 1 }
 }

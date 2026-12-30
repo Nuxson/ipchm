@@ -1,14 +1,18 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 
 use crate::models::{
     DnsMode, IpMode, Profile, ProfileInput, StoreFile, STORE_VERSION,
 };
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+static NONCE_FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub fn now_millis() -> u64 {
     SystemTime::now()
@@ -21,26 +25,117 @@ pub fn store_path(data_dir: &Path) -> PathBuf {
     data_dir.join("state.json")
 }
 
-pub fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub fn random_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status >= 0 {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        return out;
+    }
+
+    format!(
+        "fallback-{:x}-{:x}-{:x}",
+        std::process::id(),
+        now_millis(),
+        NONCE_FALLBACK_COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn temp_json_path(path: &Path) -> PathBuf {
+    let suffix = random_nonce();
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some(name) => path.with_file_name(format!(".{name}.{suffix}.tmp")),
+        None => path.with_extension(format!("{suffix}.tmp")),
+    }
+}
+
+fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Не даём другому процессу открыть временный файл, пока он пишется:
+        // это защищает от подмены на ссылку/hardlink в момент записи.
+        options.share_mode(0);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.flush()
+}
+
+fn write_json_atomic_impl<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    allow_direct_fallback: bool,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
     }
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| format!("Не удалось сериализовать данные: {e}"))?;
 
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &bytes).map_err(|e| format!("Не удалось сохранить данные: {e}"))?;
-
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            // На Windows переименование поверх существующего файла может быть запрещено
-            // антивирусом или другим процессом — пробуем прямую запись.
-            fs::write(path, &bytes).map_err(|e| format!("Не удалось сохранить данные: {e}"))?;
-            let _ = fs::remove_file(&tmp);
-            Ok(())
+    let mut last_error = None;
+    for _ in 0..8 {
+        let tmp = temp_json_path(path);
+        match write_new_file(&tmp, &bytes) {
+            Ok(()) => match fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    let _ = fs::remove_file(&tmp);
+                    last_error = Some(error);
+                }
+            },
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+            }
+            Err(error) => {
+                return Err(format!("Не удалось сохранить данные: {error}"));
+            }
         }
     }
+
+    if allow_direct_fallback {
+        // На Windows переименование поверх существующего файла может быть запрещено
+        // антивирусом или другим процессом. Для обычного state.json в папке
+        // пользователя допустима прямая запись; для обмена с повышенным процессом
+        // используется только безопасный вариант без этой ветки.
+        fs::write(path, &bytes).map_err(|e| format!("Не удалось сохранить данные: {e}"))?;
+        return Ok(());
+    }
+
+    Err(format!(
+        "Не удалось сохранить данные: {}",
+        last_error
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "не удалось создать временный файл".to_string())
+    ))
+}
+
+pub fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    write_json_atomic_impl(path, value, true)
+}
+
+/// Атомарная запись без прямого перезаписывания по целевому пути.
+/// Используется повышенным helper-процессом: временный файл создаётся эксклюзивно
+/// со случайным именем, а результат подменяет целевой путь переименованием.
+pub fn write_json_atomic_secure<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<(), String> {
+    write_json_atomic_impl(path, value, false)
 }
 
 pub fn load_store(data_dir: &Path) -> StoreFile {

@@ -18,7 +18,7 @@
 
 ## Сборка и запуск
 
-Требования: Windows 10/11 x64, Rust (stable, edition 2024), Visual Studio Build Tools (MSVC) и WebView2 (в Windows 11 уже установлен).
+Требования: Windows 10/11 x64, Rust (stable, edition 2024), Visual Studio Build Tools (MSVC), WebView2 (в Windows 11 уже установлен) и Node.js/npm для релизного скрипта и зафиксированного Tauri CLI.
 
 ```powershell
 # Запуск в режиме разработки (фронтенд раздаётся из ui/)
@@ -45,7 +45,7 @@ cargo tauri build
 Для tauri-plugin-updater каждый релиз NSIS подписывается отдельным ключом minisign. Публичный ключ уже указан в `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`). Приватный ключ нельзя коммитить в репозиторий:
 
 - локально он хранится в `%USERPROFILE%\.tauri\ipchm-updater.key` (или передаётся через переменную окружения `TAURI_SIGNING_PRIVATE_KEY`);
-- для GitHub Actions — в секрете репозитория `TAURI_SIGNING_PRIVATE_KEY`; при необходимости пароль ключа задаётся в `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+- для GitHub Actions — в секретах environment `release` (`TAURI_SIGNING_PRIVATE_KEY`); при необходимости пароль ключа задаётся в `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 Сборка с `bundle.createUpdaterArtifacts: true` создаёт рядом с установщиком `IPCHM_<версия>_x64-setup.exe` файл подписи `IPCHM_<версия>_x64-setup.exe.sig`.
 
@@ -71,9 +71,9 @@ cargo tauri build
 .\scripts\release.ps1 -NotesFile .github\release-notes\v1.2.3.md
 ```
 
-Скрипт запускает `tauri build`, требует `.sig`, формирует `latest.json` с версией, примечаниями, датой, URL установщика и подписью и создаёт GitHub Release с тегом `v<версия>` и флагами `--latest`, загружая установщик, `.sig`, портативную сборку и `latest.json`.
+Скрипт устанавливает зафиксированную в `package-lock.json` версию Tauri CLI через `npm ci --ignore-scripts`, собирает установщик без доступа к ключу подписи (на время сборки `createUpdaterArtifacts` отключается, а переменные ключа удаляются из окружения дочерних процессов), затем отдельным шагом подписывает установщик командой `tauri signer sign --app-version <версия>`, требует `.sig`, формирует `latest.json` с версией, примечаниями, датой, URL установщика и подписью и создаёт GitHub Release с тегом `v<версия>` и флагами `--latest`, загружая установщик, `.sig`, портативную сборку и `latest.json`.
 
-При пуше тега `v*` тот же скрипт запускается в GitHub Actions (`.github/workflows/release.yml`) с секретами `TAURI_SIGNING_PRIVATE_KEY` и `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`:
+При пуше тега `v*` workflow в GitHub Actions (`.github/workflows/release.yml`) собирает установщик в отдельном job `build` без секретов и передаёт артефакты через GitHub Artifacts, затем job `publish` на чистом runner подписывает его и публикует релиз, получая `TAURI_SIGNING_PRIVATE_KEY` и `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` из environment `release`. Запуск ждёт подтверждения в GitHub Actions:
 
 ```powershell
 git tag v1.2.3
@@ -81,6 +81,16 @@ git push origin v1.2.3
 ```
 
 Обновление сработает только для версий, в которых уже есть tauri-plugin-updater: пользователям `v1.1.0` нужно один раз вручную установить `v1.2.0`, а последующие версии будут устанавливаться автоматически. Важно не менять `plugins.updater.pubkey` без перевыпуска ключа и не удалять приватный ключ — без него нельзя подписывать новые обновления.
+
+### Защита релизного конвейера
+
+- В этом репозитории уже настроены environment `release` (обязательное подтверждение запуска, только теги `v*`), rulesets для `main` и тегов `v*`, secret scanning/push protection и Dependabot security updates. При выпуске релиза подтвердите запуск workflow в GitHub Actions. В форке создайте environment `release` с обязательным ревьюером и ограничением на теги `v*` и храните `TAURI_SIGNING_PRIVATE_KEY` и пароль ключа в секретах environment, а не в общих секретах репозитория.
+- Ветка `main` и теги `v*` закрыты rulesets: запрещены force-push, изменение и удаление тегов.
+- В workflow все actions закреплены по полному commit SHA, Tauri CLI — точной версией в `package.json`/`package-lock.json`. Обновляйте эти закрепления осознанно.
+- В GitHub Actions сборка и подпись выполняются раздельными job: `build` без секретов собирает артефакты, а `publish` на чистом runner получает их через artifacts и запускает `-SkipBuild -Sign` с ключом только в шаге подписи и публикации. Подпись делается `tauri signer sign --app-version <версия>`, перед вызовом `gh` переменные ключа удаляются из окружения, поэтому код и зависимости этапа сборки не могут изменить скрипт подписи или прочитать ключ.
+- Включите 2FA/passkeys для GitHub (secret scanning и push protection уже включены). Никогда не коммитьте `*.key`, `*.pem`, `.env*` и приватный ключ из `%USERPROFILE%\.tauri\ipchm-updater.key`.
+- Подписывайте установщик и портативный `ipchm.exe` также сертификатом Authenticode — minisign защищает только автообновление уже установленной копии, но не первую загрузку.
+- Повышенный helper (`--elevated-apply`) принимает только файлы строго из своей временной папки с совпадающим идентификатором запроса, сам определяет её через Windows Known Folder API (не доверяя переменной `LOCALAPPDATA`) и записывает ответ/прогресс атомарно через эксклюзивно создаваемый файл со случайным именем. Системные `netsh`, `powershell.exe` и `ping.exe` вызываются по абсолютным путям из `System32`, а для PowerShell задаётся `PSModulePath` только с системными модулями, чтобы исключить подмену модулей в пользовательской папке.
 
 ## Где хранятся данные
 
