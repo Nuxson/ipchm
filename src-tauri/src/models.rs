@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub const APP_NAME: &str = "IPCHM";
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
 pub const STORE_VERSION: u32 = 1;
 
@@ -220,6 +221,7 @@ pub struct AppSnapshot {
     pub profiles: Vec<Profile>,
     pub settings: Settings,
     pub elevated: bool,
+    pub autostart: bool,
     pub data_dir: String,
     pub version: String,
     pub hotkey_warning: Option<String>,

@@ -1714,6 +1714,13 @@
   padding-bottom: 0;
 }
 
+.settings-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
 .row-title {
   font-size: 13px;
   font-weight: 600;

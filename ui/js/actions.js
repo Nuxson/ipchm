@@ -180,6 +180,30 @@ import { openDialog, showToast } from "./dialogs.js";
     return !external && state.applyingId === profileId;
   }
 
+  async function toggleAutostart() {
+    if (state.autostartSaving) return;
+    const next = !state.autostart;
+    state.autostartSaving = true;
+    refreshUI();
+
+    try {
+      const enabled = await invoke("set_autostart", { enabled: next });
+      state.autostart = Boolean(enabled);
+      state.autostartSaving = false;
+      refreshUI();
+      showToast(
+        state.autostart
+          ? "IPCHM будет запускаться при входе в Windows"
+          : "Автозапуск при входе в Windows отключён",
+        "success"
+      );
+    } catch (error) {
+      state.autostartSaving = false;
+      refreshUI();
+      showToast(normalizeError(error), "error");
+    }
+  }
+
   async function applyCurrentDraft() {
     if (!state.draft || state.applying || state.saving) return;
 
@@ -234,5 +258,6 @@ export {
   markDirty,
   saveProfile,
   consumeOwnApply,
+  toggleAutostart,
   applyCurrentDraft,
 };

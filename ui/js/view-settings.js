@@ -108,7 +108,7 @@ import { updateLogHtml } from "./update-log.js";
         <div class="view-header">
           <div class="view-heading">
             <h1>Параметры</h1>
-            <p>Горячая клавиша, поведение в трее и сведения о приложении.</p>
+            <p>Горячая клавиша, автозапуск, поведение в трее и сведения о приложении.</p>
           </div>
         </div>
 
@@ -130,7 +130,7 @@ import { updateLogHtml } from "./update-log.js";
             <div class="settings-card-head">
               <div class="settings-icon">${icon("window")}</div>
               <div class="settings-titles">
-                <div class="settings-title">Окно и системный трей</div>
+                <div class="settings-title">Окно, автозапуск и системный трей</div>
                 <div class="settings-desc">IPCHM остаётся в области уведомлений и всегда готова к быстрому переключению сети.</div>
               </div>
             </div>
@@ -141,6 +141,18 @@ import { updateLogHtml } from "./update-log.js";
                   <div class="row-desc">Кнопки «Свернуть» и «Закрыть» скрывают окно в трей. Приложение продолжает работать, а профили доступны по горячей клавише. Полный выход — через меню значка в трее.</div>
                 </div>
                 <span class="pill ok"><span class="status-dot ok"></span>Включено</span>
+              </div>
+              <div class="settings-row">
+                <div>
+                  <div class="row-title">Запускать при входе в Windows</div>
+                  <div class="row-desc">IPCHM будет автоматически запускаться в системном трее и не откроет главное окно. Профили останутся доступны по значку в трее и горячей клавише.</div>
+                </div>
+                <div class="settings-row-actions">
+                  <span class="pill ${state.autostart ? "ok" : ""}">${state.autostart ? '<span class="status-dot ok"></span>Включено' : "Выключено"}</span>
+                  <button class="btn ${state.autostart ? "btn-subtle" : "btn-accent"}" type="button" data-action="toggle-autostart" ${state.autostartSaving ? "disabled" : ""}>
+                    ${state.autostartSaving ? '<span class="spinner"></span><span>Сохранение…</span>' : `${icon("startup")}<span>${state.autostart ? "Отключить" : "Включить"}</span>`}
+                  </button>
+                </div>
               </div>
               <div class="settings-row">
                 <div>

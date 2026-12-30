@@ -7,6 +7,8 @@ import { DEFAULT_HOTKEY } from "./core.js";
     profiles: [],
     settings: { hotkey: DEFAULT_HOTKEY },
     elevated: false,
+    autostart: false,
+    autostartSaving: false,
     dataDir: "",
     version: "0.1.0",
     hotkeyWarning: null,
@@ -103,6 +105,7 @@ import { DEFAULT_HOTKEY } from "./core.js";
         ? { hotkey: snapshot.settings.hotkey }
         : { hotkey: DEFAULT_HOTKEY };
     state.elevated = Boolean(snapshot.elevated);
+    state.autostart = Boolean(snapshot.autostart);
     state.dataDir = snapshot.dataDir || "";
     state.version = snapshot.version || "0.1.0";
     state.hotkeyWarning = snapshot.hotkeyWarning || null;

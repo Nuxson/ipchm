@@ -1,3 +1,4 @@
+mod autostart;
 mod commands;
 mod elevation;
 mod hotkey;
@@ -70,6 +71,7 @@ pub fn run() {
             commands::open_spotlight,
             commands::hide_spotlight,
             commands::quit_app,
+            autostart::set_autostart,
         ])
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
@@ -83,6 +85,12 @@ pub fn run() {
             });
 
             tray::build_tray(app)?;
+            if !autostart::launched_from_autostart()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

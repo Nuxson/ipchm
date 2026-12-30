@@ -29,6 +29,7 @@ import {
   requestDeleteProfile,
   saveProfile,
   applyCurrentDraft,
+  toggleAutostart,
   markDirty,
 } from "./actions.js";
 import { cancelDialog, confirmDialog, showToast } from "./dialogs.js";
@@ -148,6 +149,9 @@ import {
           state.applyProgress = null;
           refreshUI();
         }
+        break;
+      case "toggle-autostart":
+        toggleAutostart();
         break;
       case "hide-to-tray":
         invoke("hide_to_tray").catch((error) => showToast(normalizeError(error), "error"));

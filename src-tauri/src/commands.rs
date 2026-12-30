@@ -4,7 +4,7 @@ use crate::models::{
     AdapterInfo, AppSnapshot, ApplyProgress, ApplyResult, Profile, ProfileInput, UpdateInfo,
 };
 use crate::tray::show_spotlight_window;
-use crate::{AppState, elevation, network, store, update};
+use crate::{AppState, autostart, elevation, network, store, update};
 
 #[tauri::command]
 pub fn get_state(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
@@ -22,6 +22,7 @@ pub fn get_state(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
         profiles: store.profiles.clone(),
         settings: store.settings.clone(),
         elevated: elevation::is_elevated(),
+        autostart: autostart::is_enabled(),
         data_dir: state.data_dir.display().to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         hotkey_warning: warning,
