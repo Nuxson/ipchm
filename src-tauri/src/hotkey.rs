@@ -1,9 +1,9 @@
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-use crate::models::{StoreFile, DEFAULT_HOTKEY};
-use crate::store;
 use crate::AppState;
+use crate::models::{DEFAULT_HOTKEY, StoreFile};
+use crate::store;
 
 fn display_hotkey(accelerator: &str) -> String {
     accelerator

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-
-use crate::models::{
-    DnsMode, IpMode, Profile, ProfileInput, StoreFile, STORE_VERSION,
+use windows_sys::Win32::Security::Cryptography::{
+    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
 };
+
+use crate::models::{DnsMode, IpMode, Profile, ProfileInput, STORE_VERSION, StoreFile};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 static NONCE_FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -131,10 +131,7 @@ pub fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<
 /// Атомарная запись без прямого перезаписывания по целевому пути.
 /// Используется повышенным helper-процессом: временный файл создаётся эксклюзивно
 /// со случайным именем, а результат подменяет целевой путь переименованием.
-pub fn write_json_atomic_secure<T: serde::Serialize>(
-    path: &Path,
-    value: &T,
-) -> Result<(), String> {
+pub fn write_json_atomic_secure<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_json_atomic_impl(path, value, false)
 }
 
@@ -228,8 +225,9 @@ pub fn validate_profile(profile: &Profile) -> Result<(), String> {
 
         let gateway = profile.gateway.trim();
         if !gateway.is_empty() {
-            let gw = parse_ipv4(gateway)
-                .ok_or_else(|| "Укажите корректный основной шлюз или оставьте поле пустым".to_string())?;
+            let gw = parse_ipv4(gateway).ok_or_else(|| {
+                "Укажите корректный основной шлюз или оставьте поле пустым".to_string()
+            })?;
             if gw.is_unspecified() || gw.is_broadcast() {
                 return Err("Основной шлюз не может быть 0.0.0.0 или 255.255.255.255".to_string());
             }
@@ -247,8 +245,9 @@ pub fn validate_profile(profile: &Profile) -> Result<(), String> {
         }
         let secondary = profile.dns_secondary.trim();
         if !secondary.is_empty() {
-            let dns = parse_ipv4(secondary)
-                .ok_or_else(|| "Укажите корректный альтернативный DNS-сервер или оставьте поле пустым".to_string())?;
+            let dns = parse_ipv4(secondary).ok_or_else(|| {
+                "Укажите корректный альтернативный DNS-сервер или оставьте поле пустым".to_string()
+            })?;
             if dns.is_unspecified() || dns.is_broadcast() {
                 return Err("Альтернативный DNS-сервер указан неверно".to_string());
             }

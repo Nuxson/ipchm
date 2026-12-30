@@ -4,7 +4,7 @@ use crate::models::{
     AdapterInfo, AppSnapshot, ApplyProgress, ApplyResult, Profile, ProfileInput, UpdateInfo,
 };
 use crate::tray::show_spotlight_window;
-use crate::{elevation, network, store, update, AppState};
+use crate::{AppState, elevation, network, store, update};
 
 #[tauri::command]
 pub fn get_state(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
@@ -36,10 +36,7 @@ pub async fn get_adapters() -> Result<Vec<AdapterInfo>, String> {
 }
 
 #[tauri::command]
-pub fn save_profile(
-    state: State<'_, AppState>,
-    profile: ProfileInput,
-) -> Result<Profile, String> {
+pub fn save_profile(state: State<'_, AppState>, profile: ProfileInput) -> Result<Profile, String> {
     let mut store = state
         .store
         .lock()

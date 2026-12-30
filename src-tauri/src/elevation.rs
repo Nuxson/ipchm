@@ -1,4 +1,4 @@
-use std::ffi::{c_void, OsStr, OsString};
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs;
 use std::io::Read;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -10,13 +10,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, SHGetKnownFolderPath, ShellExecuteW,
-};
+use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::models::{ApplyResult, Profile};
@@ -71,14 +69,8 @@ pub fn is_elevated() -> bool {
 
 fn elevated_temp_dir() -> Result<PathBuf, String> {
     let mut raw: *mut u16 = std::ptr::null_mut();
-    let hr = unsafe {
-        SHGetKnownFolderPath(
-            &FOLDERID_LocalAppData,
-            0,
-            std::ptr::null_mut(),
-            &mut raw,
-        )
-    };
+    let hr =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut raw) };
     if hr < 0 || raw.is_null() {
         return Err("Не удалось определить папку локальных данных пользователя.".to_string());
     }
@@ -105,21 +97,23 @@ fn is_reparse_point(path: &Path) -> bool {
 
 fn prepare_elevated_dir() -> Result<PathBuf, String> {
     let dir = elevated_temp_dir()?;
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Не удалось подготовить временную папку: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Не удалось подготовить временную папку: {e}"))?;
 
     // Папка обмена с повышенным процессом должна принадлежать приложению,
     // а не быть junction/symlink на чужой каталог.
     if is_reparse_point(&dir) {
         return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
     }
-    if !fs::symlink_metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+    if !fs::symlink_metadata(&dir)
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
         return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
     }
-    if let Some(parent) = dir.parent() {
-        if is_reparse_point(parent) {
-            return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
-        }
+    if let Some(parent) = dir.parent()
+        && is_reparse_point(parent)
+    {
+        return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
     }
     Ok(dir)
 }
@@ -161,10 +155,10 @@ fn validate_helper_paths(
     if is_reparse_point(&dir) {
         return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
     }
-    if let Some(parent) = dir.parent() {
-        if is_reparse_point(parent) {
-            return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
-        }
+    if let Some(parent) = dir.parent()
+        && is_reparse_point(parent)
+    {
+        return Err("Временная папка обмена с повышенным процессом недоступна.".to_string());
     }
     let dir_canon = fs::canonicalize(&dir)
         .map_err(|_| "Временная папка обмена с повышенным процессом не найдена.".to_string())?;
@@ -366,21 +360,22 @@ pub fn run_helper(request_path: &Path, response_path: &Path, progress_path: Opti
         serde_json::from_slice::<ElevatedRequest>(&bytes)
             .map_err(|e| format!("Некорректный запрос: {e}"))
     }) {
-        Ok(request) => match network::apply_profile_with_progress(
-            &request.profile,
-            &|stage, message| write_progress(stage, message),
-        ) {
-            Ok(result) => ElevatedResponse {
-                ok: true,
-                result: Some(result),
-                error: None,
-            },
-            Err(error) => ElevatedResponse {
-                ok: false,
-                result: None,
-                error: Some(error),
-            },
-        },
+        Ok(request) => {
+            match network::apply_profile_with_progress(&request.profile, &|stage, message| {
+                write_progress(stage, message)
+            }) {
+                Ok(result) => ElevatedResponse {
+                    ok: true,
+                    result: Some(result),
+                    error: None,
+                },
+                Err(error) => ElevatedResponse {
+                    ok: false,
+                    result: None,
+                    error: Some(error),
+                },
+            }
+        }
         Err(error) => ElevatedResponse {
             ok: false,
             result: None,

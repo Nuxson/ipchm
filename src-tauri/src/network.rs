@@ -332,7 +332,11 @@ fn build_rollback_commands(adapter: &AdapterInfo) -> Vec<Vec<String>> {
         ));
         for (index, ip) in adapter.ipv4.iter().enumerate().skip(1) {
             let item_prefix = adapter.prefixes.get(index).copied().unwrap_or(prefix);
-            commands.push(add_address_cmd(&adapter.name, ip, &prefix_to_mask(item_prefix)));
+            commands.push(add_address_cmd(
+                &adapter.name,
+                ip,
+                &prefix_to_mask(item_prefix),
+            ));
         }
     }
 
@@ -370,9 +374,10 @@ fn adapter_mismatches(profile: &Profile, adapter: &AdapterInfo) -> Vec<String> {
             if !adapter.dhcp {
                 issues.push("адаптер не переведён на получение IP по DHCP".to_string());
             } else {
-                let has_usable_ipv4 = adapter.ipv4.iter().any(|value| {
-                    parse_ipv4(value).is_some_and(|ip| !ip.is_link_local())
-                });
+                let has_usable_ipv4 = adapter
+                    .ipv4
+                    .iter()
+                    .any(|value| parse_ipv4(value).is_some_and(|ip| !ip.is_link_local()));
                 if !has_usable_ipv4 {
                     issues.push("по DHCP не получен IPv4-адрес".to_string());
                 }
@@ -417,14 +422,13 @@ fn adapter_mismatches(profile: &Profile, adapter: &AdapterInfo) -> Vec<String> {
                         adapter.gateway.join(", ")
                     ));
                 }
-            } else if let Some(expected_gw) = parse_ipv4(expected_gateway) {
-                if !adapter
+            } else if let Some(expected_gw) = parse_ipv4(expected_gateway)
+                && !adapter
                     .gateway
                     .iter()
                     .any(|value| parse_ipv4(value) == Some(expected_gw))
-                {
-                    issues.push(format!("основной шлюз {expected_gateway} не назначен"));
-                }
+            {
+                issues.push(format!("основной шлюз {expected_gateway} не назначен"));
             }
         }
     }
@@ -445,11 +449,8 @@ fn adapter_mismatches(profile: &Profile, adapter: &AdapterInfo) -> Vec<String> {
                     expected_dns.push(dns);
                 }
             }
-            let actual_dns: Vec<Option<Ipv4Addr>> = adapter
-                .dns
-                .iter()
-                .map(|value| parse_ipv4(value))
-                .collect();
+            let actual_dns: Vec<Option<Ipv4Addr>> =
+                adapter.dns.iter().map(|value| parse_ipv4(value)).collect();
             let expected_opt: Vec<Option<Ipv4Addr>> =
                 expected_dns.iter().copied().map(Some).collect();
             if !expected_dns.is_empty() && actual_dns != expected_opt {
@@ -482,24 +483,19 @@ fn is_adapter_connected(adapter: &AdapterInfo) -> bool {
 fn verification_gateway(profile: &Profile, adapter: &AdapterInfo) -> Option<Ipv4Addr> {
     match profile.ip_mode {
         IpMode::Static => parse_ipv4(&profile.gateway),
-        IpMode::Dhcp => adapter
-            .gateway
-            .iter()
-            .find_map(|value| parse_ipv4(value)),
+        IpMode::Dhcp => adapter.gateway.iter().find_map(|value| parse_ipv4(value)),
     }
 }
 
 fn verification_source_ip(profile: &Profile, adapter: &AdapterInfo) -> Option<Ipv4Addr> {
-    if profile.ip_mode == IpMode::Static {
-        if let Some(expected) = parse_ipv4(&profile.ip_address) {
-            if adapter
-                .ipv4
-                .iter()
-                .any(|value| parse_ipv4(value) == Some(expected))
-            {
-                return Some(expected);
-            }
-        }
+    if profile.ip_mode == IpMode::Static
+        && let Some(expected) = parse_ipv4(&profile.ip_address)
+        && adapter
+            .ipv4
+            .iter()
+            .any(|value| parse_ipv4(value) == Some(expected))
+    {
+        return Some(expected);
     }
 
     adapter
@@ -679,7 +675,10 @@ fn apply_to_adapter(
         // Откатываем изменения, чтобы не оставить адаптер в половинчатом состоянии.
         progress(
             "rollback",
-            &format!("Ошибка netsh, откат параметров адаптера «{}»…", adapter.name),
+            &format!(
+                "Ошибка netsh, откат параметров адаптера «{}»…",
+                adapter.name
+            ),
         );
         let rollback_ok = rollback_adapter(adapter);
         let prefix = format!(
@@ -737,7 +736,10 @@ pub fn apply_profile_with_progress(
         );
     }
 
-    progress("preparing", "Проверка профиля и чтение параметров адаптера…");
+    progress(
+        "preparing",
+        "Проверка профиля и чтение параметров адаптера…",
+    );
     let adapters = list_adapters()
         .map_err(|e| format!("Не удалось получить список сетевых адаптеров: {e}"))?;
 
