@@ -1,7 +1,13 @@
 {
   "name": "ipchm",
   "private": true,
+  "scripts": {
+    "lint": "eslint \"ui/**/*.js\"",
+    "check": "npm run lint && cargo check --manifest-path src-tauri/Cargo.toml"
+  },
   "devDependencies": {
-    "@tauri-apps/cli": "2.13.1"
+    "@tauri-apps/cli": "2.13.1",
+    "eslint": "10.17.0",
+    "globals": "17.15.1"
   }
 }

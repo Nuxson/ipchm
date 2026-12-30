@@ -13,7 +13,6 @@ import {
 } from "./view-profiles.js";
 import {
   refreshAdapters,
-  syncFromBackend,
   onProfileApplied,
   onMainShown,
   loadInitial,

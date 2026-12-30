@@ -18,7 +18,7 @@
 
 ## Сборка и запуск
 
-Требования: Windows 10/11 x64, Rust (stable, edition 2024), Visual Studio Build Tools (MSVC), WebView2 (в Windows 11 уже установлен) и Node.js/npm для релизного скрипта и зафиксированного Tauri CLI.
+Требования: Windows 10/11 x64, Rust 1.100.1 (см. `rust-toolchain.toml`, edition 2024), Visual Studio Build Tools (MSVC), WebView2 (в Windows 11 уже установлен) и Node.js/npm для релизного скрипта и зафиксированного Tauri CLI.
 
 ```powershell
 # Запуск в режиме разработки (фронтенд раздаётся из ui/)
@@ -29,6 +29,23 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 # Релизная сборка exe
 cargo build --release --manifest-path src-tauri/Cargo.toml
+```
+
+Проверка кода:
+
+```powershell
+# Установить зафиксированные зависимости из package-lock.json
+npm ci --ignore-scripts
+
+# Линтер фронтенда (ESLint)
+npm run lint
+
+# Линтер и проверка компиляции Rust
+npm run check
+
+# Форматирование и статический анализ Rust
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
 ```
 
 Установщик NSIS собирается через [Tauri CLI](https://tauri.app/start/):
@@ -107,7 +124,10 @@ git push origin v1.2.3
 src-tauri/
   src/
     main.rs       — точка входа; режим --elevated-apply или обычный запуск
-    lib.rs        — команды Tauri, трей, горячая клавиша, окна
+    lib.rs        — инициализация Tauri, состояние приложения, регистрация команд
+    commands.rs   — команды Tauri и события применения/обновления
+    hotkey.rs     — регистрация и смена глобальной горячей клавиши
+    tray.rs       — системный трей, показ главного окна и Spotlight
     models.rs     — модели профилей, адаптеров и снимка состояния
     store.rs      — чтение/запись JSON, валидация профилей
     network.rs    — перечисление адаптеров (PowerShell) и применение (netsh)
@@ -117,7 +137,12 @@ src-tauri/
   tauri.conf.json            — окна, сборка, установщик
   icons/                     — иконки приложения
 ui/
-  index.html, app.js, styles.css, theme.css — главное окно
+  index.html, app.js, styles.css, theme.css — главное окно (app.js — ES-модуль входа)
+  js/
+    core.js, icons.js, format.js, markdown.js — API Tauri, утилиты, иконки, Markdown
+    state.js, update-log.js, apply-progress.js — состояние, журнал обновлений, прогресс
+    render.js, view-profiles.js, view-adapters.js, view-settings.js — рендеринг
+    dialogs.js, actions.js, updates.js, sync.js, hotkey.js, events.js — логика и события
   spotlight.html, spotlight.js, spotlight.css — оверлей быстрого вызова
 scripts/
   bump-version.ps1            — повышение версии, релизный коммит, тег и push
@@ -125,6 +150,7 @@ scripts/
 .github/
   release-notes/              — примечания к релизам (v<версия>.md)
   workflows/release.yml       — публикация релиза по тегу v*
+  dependabot.yml              — обновления зависимостей Cargo, npm и GitHub Actions
 ```
 
 ## Разрешения и безопасность

@@ -4,6 +4,7 @@ version = "1.2.5"
 description = "IPCHM — менеджер профилей сетевых адаптеров Windows"
 authors = ["IPCHM"]
 edition = "2024"
+rust-version = "1.100.1"
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
