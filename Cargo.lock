@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "ipchm"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "serde",
  "serde_json",
